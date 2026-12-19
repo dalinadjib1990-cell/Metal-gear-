@@ -149,6 +149,8 @@ export interface RadarBlip {
   charging: boolean;
 }
 
+export type ArTrackingMode = 'none' | 'camera_gyro' | 'webxr';
+
 export interface HudSnapshot {
   hp: number;
   maxHp: number;
@@ -189,6 +191,11 @@ export interface HudSnapshot {
   radarBlips: RadarBlip[];
   popups: FloatingPopup[];
   cameraActive: boolean;
+  arTrackingMode: ArTrackingMode;
+  webxrSupported: boolean;
+  arSurfaceFound: boolean;
+  arSurfacePlaced: boolean;
+  isAiming: boolean;
   gyroActive: boolean;
   pointerLocked: boolean;
   targetLockedType: EnemyType | null;

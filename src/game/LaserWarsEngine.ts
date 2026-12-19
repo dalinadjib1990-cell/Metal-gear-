@@ -12,6 +12,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { MpRoomState } from '../net/multiplayerClient';
 import {
   ArenaId,
+  ArTrackingMode,
   EnemyType,
   FloatingPopup,
   GameMode,
@@ -150,7 +151,10 @@ export class LaserWarsEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private weaponPivot: THREE.Group;
+  private worldGroup: THREE.Group;
   private floorMesh: THREE.Mesh;
+  private shadowCatcherMesh: THREE.Mesh;
+  private xrReticle: THREE.Mesh;
   private floorPbr: FloorPbrSet | null = null;
   private arenaGroup: THREE.Group | null = null;
   private arenaColliders: ArenaCollider[] = [];
@@ -276,9 +280,19 @@ export class LaserWarsEngine {
   private gyroBaseAlpha: number | null = null;
   private gyroBaseBeta: number | null = null;
 
-  // Camera AR state
+  // Camera & WebXR AR state
   private cameraStream: MediaStream | null = null;
   private cameraActive = false;
+  private arTrackingMode: ArTrackingMode = 'none';
+  private webxrSupported = false;
+  private xrSession: XRSession | null = null;
+  private xrHitTestSource: XRHitTestSource | null = null;
+  private xrLocalSpace: XRReferenceSpace | null = null;
+  private arSurfaceFound = false;
+  private arSurfacePlaced = false;
+  private isAiming = false;
+  private lastAimNdc = new THREE.Vector2(0, 0);
+  private customRayActive = false;
 
   constructor(
     container: HTMLElement,
@@ -366,7 +380,11 @@ export class LaserWarsEngine {
     this.rimLight.position.set(-16, 10, -18);
     this.scene.add(this.rimLight);
 
-    // Ground plane with full PBR maps
+    // World anchor group (locks to detected floor plane in WebXR AR)
+    this.worldGroup = new THREE.Group();
+    this.scene.add(this.worldGroup);
+
+    // Ground plane with full PBR maps (visible only in virtual 3D fallback)
     this.floorMesh = new THREE.Mesh(
       new THREE.CircleGeometry(36, 64),
       new THREE.MeshStandardMaterial({
@@ -382,6 +400,30 @@ export class LaserWarsEngine {
     this.floorMesh.receiveShadow = true;
     this.scene.add(this.floorMesh);
 
+    // Transparent shadow-catcher ground plane for real-camera & WebXR AR grounding
+    this.shadowCatcherMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(48, 48),
+      new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.44 }),
+    );
+    this.shadowCatcherMesh.rotation.x = -Math.PI / 2;
+    this.shadowCatcherMesh.position.y = 0.005;
+    this.shadowCatcherMesh.receiveShadow = true;
+    this.shadowCatcherMesh.visible = false;
+    this.worldGroup.add(this.shadowCatcherMesh);
+
+    // WebXR surface hit-test placement reticle
+    const reticleGeo = new THREE.RingGeometry(0.22, 0.3, 36).rotateX(-Math.PI / 2);
+    const reticleMat = new THREE.MeshBasicMaterial({
+      color: 0x00d4ff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    });
+    this.xrReticle = new THREE.Mesh(reticleGeo, reticleMat);
+    this.xrReticle.matrixAutoUpdate = false;
+    this.xrReticle.visible = false;
+    this.scene.add(this.xrReticle);
+
     // Prebuild all 4 sculpted FPS weapon viewmodels
     (['laser', 'plasma', 'electric', 'sniper'] as WeaponId[]).forEach((wid) => {
       const view = createWeaponViewModel(wid);
@@ -393,6 +435,7 @@ export class LaserWarsEngine {
 
     this.applyArena('room');
     this.setupTitleShowcase();
+    void this.probeWebXrSupport();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -401,6 +444,21 @@ export class LaserWarsEngine {
     this.bindEvents();
     this.lastTime = performance.now();
     this.scheduleNextFrame();
+  }
+
+  private async probeWebXrSupport(): Promise<void> {
+    const xr = (navigator as unknown as { xr?: XRSystem }).xr;
+    if (!xr || typeof xr.isSessionSupported !== 'function') {
+      this.webxrSupported = false;
+      this.emitHud();
+      return;
+    }
+    try {
+      this.webxrSupported = await xr.isSessionSupported('immersive-ar');
+    } catch {
+      this.webxrSupported = false;
+    }
+    this.emitHud();
   }
 
   private setupTitleShowcase(): void {
@@ -473,19 +531,135 @@ export class LaserWarsEngine {
 
   private syncCameraVisualMode(): void {
     const cfg = ARENAS[this.arenaId];
-    if (this.cameraActive) {
+    const inAr = this.cameraActive || this.arTrackingMode === 'webxr';
+    if (inAr) {
       this.renderer.setClearColor(0x000000, 0);
       this.scene.background = null;
       this.scene.fog = null;
       this.floorMesh.visible = false;
+      this.shadowCatcherMesh.visible = true;
       if (this.arenaGroup) this.arenaGroup.visible = false;
+      // Neutral indoor/daylight balance so PBR mechs match live camera feed
+      this.hemiLight.color.setHex(0xffffff);
+      this.hemiLight.groundColor.setHex(0x6b7280);
+      this.hemiLight.intensity = 1.15;
+      this.keyLight.color.setHex(0xfff8ec);
+      this.keyLight.intensity = 1.9;
+      this.rimLight.intensity = 0.6;
     } else {
       this.renderer.setClearColor(cfg.fogColor, 1);
       this.scene.background = new THREE.Color(cfg.fogColor);
       this.scene.fog = new THREE.FogExp2(cfg.fogColor, cfg.fogDensity);
       this.floorMesh.visible = true;
+      this.shadowCatcherMesh.visible = false;
       if (this.arenaGroup) this.arenaGroup.visible = true;
+      this.hemiLight.color.setHex(cfg.hemiSky);
+      this.hemiLight.groundColor.setHex(cfg.hemiGround);
+      this.hemiLight.intensity = cfg.hemiIntensity;
+      this.keyLight.color.setHex(cfg.keyLightColor);
+      this.keyLight.intensity = cfg.keyLightIntensity;
+      this.rimLight.intensity = 1.35;
     }
+  }
+
+  public async startWebXrSession(domOverlayEl?: HTMLElement | null): Promise<boolean> {
+    const xr = (navigator as unknown as { xr?: XRSystem }).xr;
+    if (!xr || !this.webxrSupported) {
+      this.callbacks.onCameraError('جهازك أو المتصفح لا يدعم WebXR؛ سيتم استخدام وضع الكاميرا الخلفية + الجيروسكوب.');
+      return false;
+    }
+    try {
+      this.stopCamera();
+      const sessionInit: XRSessionInit = {
+        requiredFeatures: ['local-floor', 'hit-test'],
+        optionalFeatures: domOverlayEl
+          ? ['dom-overlay', 'light-estimation']
+          : ['light-estimation'],
+        ...(domOverlayEl ? { domOverlay: { root: domOverlayEl } } : {}),
+      };
+      const session = await xr.requestSession('immersive-ar', sessionInit);
+      this.xrSession = session;
+      this.renderer.xr.enabled = true;
+      this.renderer.xr.setReferenceSpaceType('local-floor');
+      await this.renderer.xr.setSession(session);
+
+      this.arTrackingMode = 'webxr';
+      this.cameraActive = true;
+      this.arSurfaceFound = false;
+      this.arSurfacePlaced = false;
+      this.xrReticle.visible = false;
+
+      const viewerSpace = await session.requestReferenceSpace('viewer');
+      this.xrLocalSpace = await session.requestReferenceSpace('local-floor');
+      this.xrHitTestSource = (await session.requestHitTestSource?.({ space: viewerSpace })) ?? null;
+
+      session.addEventListener('end', () => {
+        this.xrHitTestSource = null;
+        this.xrLocalSpace = null;
+        this.xrSession = null;
+        this.renderer.xr.setAnimationLoop(null);
+        this.renderer.xr.enabled = false;
+        this.xrReticle.visible = false;
+        this.arTrackingMode = 'none';
+        this.cameraActive = false;
+        this.arSurfaceFound = false;
+        this.arSurfacePlaced = false;
+        this.worldGroup.position.set(0, 0, 0);
+        this.syncCameraVisualMode();
+        this.emitHud();
+        this.scheduleNextFrame();
+      });
+
+      this.syncCameraVisualMode();
+      cancelAnimationFrame(this.rafId);
+      window.clearTimeout(this.rafId);
+      this.renderer.setAnimationLoop((time, frame) => this.tickXr(time, frame));
+      this.emitHud();
+      return true;
+    } catch {
+      this.callbacks.onCameraError('تعذر بدء جلسة WebXR ARCore على هذا الجهاز. تم التبديل إلى الكاميرا الخلفية المباشرة.');
+      return false;
+    }
+  }
+
+  public async stopWebXrSession(): Promise<void> {
+    if (this.xrSession) {
+      await this.xrSession.end().catch(() => {});
+    }
+  }
+
+  public placeArArenaAtReticle(): boolean {
+    if (this.arTrackingMode !== 'webxr' || !this.arSurfaceFound) return false;
+    const p = _vec3A;
+    p.setFromMatrixPosition(this.xrReticle.matrix);
+    this.worldGroup.position.copy(p);
+    this.arSurfacePlaced = true;
+    this.xrReticle.visible = false;
+    soundEngine.playWaveClear();
+    this.triggerWaveBanner('تم تثبيت ساحة القتال على الأرض الحقيقية!');
+    this.emitHud();
+    return true;
+  }
+
+  public setAiming(active: boolean): void {
+    this.isAiming = active;
+    this.emitHud();
+  }
+
+  public fireAtScreenPoint(clientX: number, clientY: number): void {
+    if (this.phase !== 'playing') return;
+    if (this.arTrackingMode === 'webxr' && !this.arSurfacePlaced) {
+      this.placeArArenaAtReticle();
+      return;
+    }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.lastAimNdc.set(nx, ny);
+    this.customRayActive = true;
+    this.tryFire();
+    this.customRayActive = false;
   }
 
   public async setCameraEnabled(enabled: boolean): Promise<boolean> {
@@ -512,13 +686,21 @@ export class LaserWarsEngine {
         await this.videoEl.play().catch(() => {});
       }
       this.cameraActive = true;
+      if (this.arTrackingMode !== 'webxr') {
+        this.arTrackingMode = 'camera_gyro';
+      }
       this.syncCameraVisualMode();
+      // Auto-enable gyroscope when entering real camera pass-through mode on mobile
+      if (!this.gyroActive && typeof DeviceOrientationEvent !== 'undefined') {
+        void this.setGyroEnabled(true);
+      }
       this.emitHud();
       return true;
     } catch {
       this.cameraActive = false;
+      if (this.arTrackingMode !== 'webxr') this.arTrackingMode = 'none';
       this.syncCameraVisualMode();
-      this.callbacks.onCameraError('تعذر تشغيل الكاميرا (تحقق من الأذونات). تعمل اللعبة في الساحة ثلاثية الأبعاد.');
+      this.callbacks.onCameraError('تعذر تشغيل الكاميرا (تحقق من الأذونات). تعمل اللعبة في وضع العرض الافتراضي.');
       this.emitHud();
       return false;
     }
@@ -531,6 +713,9 @@ export class LaserWarsEngine {
     }
     if (this.videoEl) this.videoEl.srcObject = null;
     this.cameraActive = false;
+    if (this.arTrackingMode === 'camera_gyro') {
+      this.arTrackingMode = 'none';
+    }
     this.syncCameraVisualMode();
     this.emitHud();
   }
@@ -697,7 +882,7 @@ export class LaserWarsEngine {
     const incomingIds = new Set(room.enemies.map((e) => e.id));
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       if (!incomingIds.has(this.enemies[i].id) && this.enemies[i].aiState !== 'dying') {
-        this.scene.remove(this.enemies[i].bundle.group);
+        this.worldGroup.remove(this.enemies[i].bundle.group);
         this.enemies.splice(i, 1);
       }
     }
@@ -713,7 +898,7 @@ export class LaserWarsEngine {
         bundle.group.userData.serverX = tx;
         bundle.group.userData.serverY = se.y;
         bundle.group.userData.serverZ = tz;
-        this.scene.add(bundle.group);
+        this.worldGroup.add(bundle.group);
         local = {
           id: se.id,
           type: se.type,
@@ -949,15 +1134,21 @@ export class LaserWarsEngine {
     const waveScale = 1 + (this.wave - 1) * 0.14;
     const maxHp = Math.round(cfg.baseHp * this.enemyMult * waveScale);
 
-    // Spawn around outer arena perimeter opposite/flanking player
-    const angle = (Math.random() - 0.5) * Math.PI * 1.4;
-    const radius = type === 'boss' ? 16.5 : 14 + Math.random() * 6;
-    const y = type === 'drone' ? 2.6 + Math.random() * 1.2 : 0;
-    const sx = THREE.MathUtils.clamp(Math.sin(angle) * radius, -19, 19);
-    const sz = THREE.MathUtils.clamp(-Math.cos(angle) * radius, -19, 14);
+    // Spawn around real room perimeter in AR mode so robots feel physically present
+    const inAr = this.cameraActive || this.arTrackingMode === 'webxr';
+    const angle = (Math.random() - 0.5) * Math.PI * (inAr ? 1.15 : 1.4);
+    const radius = inAr
+      ? (type === 'boss' ? 8.5 : 4.8 + Math.random() * 4.5)
+      : (type === 'boss' ? 16.5 : 14 + Math.random() * 6);
+    const y = type === 'drone' ? (inAr ? 1.65 + Math.random() * 0.75 : 2.6 + Math.random() * 1.2) : 0;
+    const sx = THREE.MathUtils.clamp(Math.sin(angle) * radius, inAr ? -10 : -19, inAr ? 10 : 19);
+    const sz = THREE.MathUtils.clamp(-Math.cos(angle) * radius, inAr ? -11 : -19, inAr ? -2.8 : 14);
 
+    if (inAr) {
+      bundle.group.scale.setScalar(type === 'boss' ? 0.62 : 0.72);
+    }
     bundle.group.position.set(sx, y, sz);
-    this.scene.add(bundle.group);
+    this.worldGroup.add(bundle.group);
 
     this.enemies.push({
       id: this.nextEnemyId++,
@@ -1059,8 +1250,9 @@ export class LaserWarsEngine {
       muzzleWorld.copy(this.camera.position);
     }
 
-    // Raycast against BOTH walls (real cover occlusion!) and live enemy hitboxes
-    this.raycaster.setFromCamera(_centerNdc, this.camera);
+    // Raycast against BOTH walls (real cover occlusion in virtual mode) and live enemy hitboxes
+    const aimNdc = this.customRayActive ? this.lastAimNdc : _centerNdc;
+    this.raycaster.setFromCamera(aimNdc, this.camera);
     const wallHits = !this.cameraActive
       ? this.raycaster.intersectObjects(this.wallHitMeshes, true)
       : [];
@@ -1133,9 +1325,10 @@ export class LaserWarsEngine {
       }
     }
 
-    let beamEnd = this.camera.position
+    const shotDir = _vec3B.copy(this.raycaster.ray.direction);
+    let beamEnd = this.raycaster.ray.origin
       .clone()
-      .add(this.camera.getWorldDirection(_vec3B).multiplyScalar(maxHitDist));
+      .add(shotDir.multiplyScalar(maxHitDist));
 
     if (hitEnemyList.length > 0) {
       beamEnd = hitEnemyList[hitEnemyList.length - 1].point.clone();
@@ -1490,7 +1683,7 @@ export class LaserWarsEngine {
   }
 
   private clearCombatEntities(): void {
-    for (const e of this.enemies) this.scene.remove(e.bundle.group);
+    for (const e of this.enemies) this.worldGroup.remove(e.bundle.group);
     this.enemies = [];
     for (const b of this.bolts) {
       this.scene.remove(b.mesh);
@@ -1547,8 +1740,41 @@ export class LaserWarsEngine {
     this.rafId = window.setTimeout(poll, 5);
   }
 
-  private tick(): void {
+  private tickXr(time: number, frame?: XRFrame): void {
     if (this.isDisposed) return;
+    const rawDt = (time - this.lastTime) / 1000;
+    this.lastTime = time;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    if (frame && this.xrHitTestSource && this.xrLocalSpace && !this.arSurfacePlaced) {
+      const hitResults = frame.getHitTestResults(this.xrHitTestSource);
+      if (hitResults.length > 0) {
+        const pose = hitResults[0].getPose(this.xrLocalSpace);
+        if (pose) {
+          this.xrReticle.visible = true;
+          this.xrReticle.matrix.fromArray(pose.transform.matrix);
+          if (!this.arSurfaceFound) {
+            this.arSurfaceFound = true;
+            this.emitHud();
+          }
+        }
+      } else if (this.arSurfaceFound) {
+        this.arSurfaceFound = false;
+        this.xrReticle.visible = false;
+        this.emitHud();
+      }
+    }
+
+    if (this.phase === 'playing') {
+      if (this.hitstopTimer > 0) this.hitstopTimer -= dt;
+      else this.updatePlaying(dt, time / 1000);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private tick(): void {
+    if (this.isDisposed || this.arTrackingMode === 'webxr') return;
     const now = performance.now();
     const rawDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
@@ -1702,9 +1928,21 @@ export class LaserWarsEngine {
     } else {
       this.shakeIntensity = 0;
     }
+    // In WebXR, ARCore controls the camera pose physically — do not overwrite it!
     const bobY = moveMag > 0.1 ? Math.sin(this.walkBobPhase) * 0.045 : 0;
-    this.camera.position.set(this.playerPos.x, 1.68 + bobY, this.playerPos.z);
-    this.camera.rotation.set(this.pitch + shakeY, this.yaw + shakeX, -ix * 0.02);
+    if (this.arTrackingMode !== 'webxr') {
+      this.camera.position.set(this.playerPos.x, 1.68 + bobY, this.playerPos.z);
+      this.camera.rotation.set(this.pitch + shakeY, this.yaw + shakeX, -ix * 0.02);
+      const targetFov = this.isAiming ? 48 : 70;
+      if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      // Allow joystick/WASD to subtly shift the anchored room when testing without walking
+      this.worldGroup.position.x -= (rightX * ix + forwardX * iy) * moveSpeed * dt * 0.45;
+      this.worldGroup.position.z -= (rightZ * ix + forwardZ * iy) * moveSpeed * dt * 0.45;
+    }
 
     // Energy & Shield regen
     this.energy = Math.min(this.maxEnergy, this.energy + dt * 9.5);
@@ -1737,12 +1975,15 @@ export class LaserWarsEngine {
     this.weaponBobTime += dt * (moveMag > 0.1 ? 2.4 : 1);
     this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 15, dt);
     const reloadTilt = this.isReloading ? Math.sin(Math.min(1, this.reloadTimer) * Math.PI) * 0.58 : 0;
+    const aimX = this.isAiming ? 0.02 : 0.32;
+    const aimY = this.isAiming ? -0.18 : -0.26;
+    const aimZ = this.isAiming ? -0.34 : -0.44;
     this.weaponPivot.position.set(
-      0.32 + Math.sin(this.weaponBobTime * 2.2) * (moveMag > 0.1 ? 0.016 : 0.006),
-      -0.26 + Math.cos(this.weaponBobTime * 4.4) * (moveMag > 0.1 ? 0.014 : 0.005) - reloadTilt * 0.16,
-      -0.44 + this.weaponRecoil * 0.25,
+      aimX + Math.sin(this.weaponBobTime * 2.2) * (moveMag > 0.1 ? 0.012 : 0.004) * (this.isAiming ? 0.35 : 1),
+      aimY + Math.cos(this.weaponBobTime * 4.4) * (moveMag > 0.1 ? 0.01 : 0.004) * (this.isAiming ? 0.35 : 1) - reloadTilt * 0.16,
+      aimZ + this.weaponRecoil * 0.22,
     );
-    this.weaponPivot.rotation.set(this.weaponRecoil * 0.85 - reloadTilt * 0.55, 0, reloadTilt * 0.25);
+    this.weaponPivot.rotation.set(this.weaponRecoil * (this.isAiming ? 0.45 : 0.85) - reloadTilt * 0.55, 0, reloadTilt * 0.25);
 
     if (this.currentWeaponView) {
       if (this.currentWeaponView.coilPart) {
@@ -1808,7 +2049,7 @@ export class LaserWarsEngine {
           this.spawnBurst(enemy.bundle.group.position.clone().add(new THREE.Vector3(0, 1, 0)), 0xff2e54, 3);
         }
         if (enemy.deathTimer <= 0) {
-          this.scene.remove(enemy.bundle.group);
+          this.worldGroup.remove(enemy.bundle.group);
           this.enemies.splice(i, 1);
         }
         continue;
@@ -2164,6 +2405,11 @@ export class LaserWarsEngine {
         isCrit,
       })),
       cameraActive: this.cameraActive,
+      arTrackingMode: this.arTrackingMode,
+      webxrSupported: this.webxrSupported,
+      arSurfaceFound: this.arSurfaceFound,
+      arSurfacePlaced: this.arSurfacePlaced,
+      isAiming: this.isAiming,
       gyroActive: this.gyroActive,
       pointerLocked: this.pointerLocked,
       targetLockedType: this.targetLockedType,
@@ -2221,6 +2467,19 @@ export class LaserWarsEngine {
   private onPointerDown = (e: PointerEvent): void => {
     if (this.phase !== 'playing') return;
     soundEngine.unlock();
+    if (this.arTrackingMode === 'webxr' && !this.arSurfacePlaced) {
+      this.placeArArenaAtReticle();
+      return;
+    }
+    // In real camera/AR touch mode, tapping straight onto an enemy shoots a raycast laser at it!
+    if (e.pointerType === 'touch' && this.cameraActive) {
+      this.isDragging = true;
+      this.dragPointerId = e.pointerId;
+      this.lastDragX = e.clientX;
+      this.lastDragY = e.clientY;
+      this.fireAtScreenPoint(e.clientX, e.clientY);
+      return;
+    }
     this.isDragging = true;
     this.dragPointerId = e.pointerId;
     this.lastDragX = e.clientX;
@@ -2309,6 +2568,7 @@ export class LaserWarsEngine {
     this.isDisposed = true;
     cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.rafId);
+    void this.stopWebXrSession();
     this.stopCamera();
 
     const canvas = this.renderer.domElement;

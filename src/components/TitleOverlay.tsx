@@ -1,15 +1,19 @@
-import { Camera, CameraOff, Crosshair, Shield, ShoppingBag, Users, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Camera, CameraOff, Crosshair, Layers, Shield, ShoppingBag, Users, Volume2, VolumeX, Zap } from 'lucide-react';
 import { getLevelFromXp, WEAPONS } from '../data/gameData';
 import { SaveData } from '../types/game';
 
 interface TitleOverlayProps {
   save: SaveData;
   cameraActive: boolean;
+  webxrSupported: boolean;
   cameraNotice: string | null;
+  onStartRealAr: () => void;
+  onStartWebXr: () => void;
   onQuickPlay: () => void;
   onOpenCampaign: () => void;
   onOpenArmory: () => void;
   onOpenMultiplayer: () => void;
+  onOpenMigrationReport: () => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
 }
@@ -17,11 +21,15 @@ interface TitleOverlayProps {
 export function TitleOverlay({
   save,
   cameraActive,
+  webxrSupported,
   cameraNotice,
+  onStartRealAr,
+  onStartWebXr,
   onQuickPlay,
   onOpenCampaign,
   onOpenArmory,
   onOpenMultiplayer,
+  onOpenMigrationReport,
   onToggleCamera,
   onToggleMute,
 }: TitleOverlayProps) {
@@ -133,67 +141,93 @@ export function TitleOverlay({
             <line x1="20" y1="72" x2="460" y2="72" stroke="#FF2E54" strokeWidth="2" opacity="0.7" />
           </svg>
           <p className="text-sm sm:text-base text-slate-200 mt-1">
-            معركة ليزر ثلاثية الأبعاد — موجات ذكية وأربعة أسلحة وتطويرات محفوظة محلياً
+            واقع معزز حقيقي بالكاميرا الخلفية — وجّه هاتفك نحو غرفتك وأطلق الليزر على الروبوتات داخل المشهد الفعلي
           </p>
         </div>
 
         {/* Primary & Secondary Action Buttons */}
         <div className="pointer-events-auto flex flex-wrap items-center justify-center sm:justify-end gap-3">
+          {webxrSupported && (
+            <button
+              type="button"
+              onClick={onStartWebXr}
+              className="chamfer-btn bg-[#00D4FF] hover:bg-[#33ddff] text-[#050912] font-bold px-7 py-3.5 text-base sm:text-lg flex items-center gap-2.5 shadow-[0_0_24px_rgba(0,212,255,0.45)] transition-transform active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Crosshair className="w-5 h-5" />
+              <span>تشغيل WebXR (تتبع أسطح)</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onStartRealAr}
+            className="chamfer-btn bg-[#FF2E54] hover:bg-[#ff476a] text-white font-bold px-7 py-3.5 text-base sm:text-lg flex items-center gap-2.5 shadow-[0_0_24px_rgba(255,46,84,0.45)] transition-transform active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Camera className="w-5 h-5" />
+            <span>{cameraActive ? 'ابدأ القتال بالكاميرا' : 'تشغيل AR بالكاميرا الخلفية'}</span>
+          </button>
+
           <button
             type="button"
             onClick={onQuickPlay}
-            className="chamfer-btn bg-[#FF2E54] hover:bg-[#ff476a] text-white font-bold px-8 py-3.5 text-base sm:text-lg flex items-center gap-2.5 shadow-[0_0_24px_rgba(255,46,84,0.45)] transition-transform active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+            className="hud-panel chamfer-btn hover:border-white/50 text-slate-100 font-semibold px-4 py-3 text-xs sm:text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Crosshair className="w-5 h-5" />
-            <span>ابدأ المعركة</span>
+            <Crosshair className="w-4 h-4 text-slate-300" />
+            <span>معاينة بدون كاميرا</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenCampaign}
-            className="hud-panel chamfer-btn hover:border-[#00D4FF] text-slate-100 font-semibold px-5 py-3.5 text-sm sm:text-base flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="hud-panel chamfer-btn hover:border-[#00D4FF] text-slate-100 font-semibold px-4 py-3 text-xs sm:text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Shield className="w-4 h-4 text-[#00D4FF]" />
-            <span>الأنماط والساحات</span>
+            <span>الأنماط</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenMultiplayer}
-            className="hud-panel chamfer-btn hover:border-[#00D4FF] text-slate-100 font-semibold px-5 py-3.5 text-sm sm:text-base flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="hud-panel chamfer-btn hover:border-[#00D4FF] text-slate-100 font-semibold px-4 py-3 text-xs sm:text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Users className="w-4 h-4 text-[#00D4FF]" />
-            <span>جماعي مع الأصدقاء</span>
+            <span>جماعي</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenArmory}
-            className="hud-panel chamfer-btn hover:border-amber-400 text-slate-100 font-semibold px-5 py-3.5 text-sm sm:text-base flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="hud-panel chamfer-btn hover:border-amber-400 text-slate-100 font-semibold px-4 py-3 text-xs sm:text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <ShoppingBag className="w-4 h-4 text-amber-300" />
-            <span>متجر الأسلحة</span>
+            <span>المتجر</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenMigrationReport}
+            className="hud-panel chamfer-btn hover:border-amber-400 text-amber-200 font-semibold px-4 py-3 text-xs sm:text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Layers className="w-4 h-4 text-amber-300" />
+            <span>تقرير Unity APK</span>
           </button>
         </div>
 
-        {/* Concise flat controls hint + honest capability line */}
+        {/* Honest capability status + concise controls hint */}
         <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-3 gap-y-1 text-xs text-slate-300">
           <span className="flex items-center gap-1">
             <Zap className="w-3.5 h-3.5" style={{ color: selectedWeapon.color }} />
-            السلاح النشط: {selectedWeapon.nameAr}
+            السلاح: {selectedWeapon.nameAr}
           </span>
           <span aria-hidden="true">·</span>
-          <span>WASD حركة</span>
+          <span>
+            وضع التتبع المتاح:{' '}
+            <strong className={webxrSupported ? 'text-emerald-300' : 'text-amber-300'}>
+              {webxrSupported ? 'WebXR (تتبع أسطح)' : 'كاميرا خلفية + جيروسكوب (نسخة متصفح)'}
+            </strong>
+          </span>
           <span aria-hidden="true">·</span>
-          <span>Shift اندفاع</span>
-          <span aria-hidden="true">·</span>
-          <span>السحب / الماوس للتصويب</span>
-          <span aria-hidden="true">·</span>
-          <span>Space إطلاق</span>
-          <span aria-hidden="true">·</span>
-          <span>R شحن</span>
-          <span aria-hidden="true">·</span>
-          <span>E نبضة EMP</span>
+          <span>المس العدو للإطلاق · زر AIM للدقة · R شحن</span>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Camera, CameraOff, Compass, Crosshair, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
+import { Camera, CameraOff, Compass, Crosshair, Focus, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
 import { WEAPON_ORDER, WEAPONS } from '../data/gameData';
 import { MpPlayerInfo } from '../net/multiplayerClient';
 import { HudSnapshot, WeaponId } from '../types/game';
@@ -11,6 +11,7 @@ interface GameHUDProps {
   muted: boolean;
   onFireStart: () => void;
   onFireEnd: () => void;
+  onAimChange: (active: boolean) => void;
   onReload: () => void;
   onEmp: () => void;
   onSelectWeapon: (wid: WeaponId) => void;
@@ -19,6 +20,7 @@ interface GameHUDProps {
   onToggleCamera: () => void;
   onToggleGyro: () => void;
   onRecenterAr: () => void;
+  onPlaceArAnchor: () => void;
   onMoveInput: (x: number, y: number) => void;
   onDash: () => void;
   mpPlayers?: MpPlayerInfo[];
@@ -31,6 +33,7 @@ export function GameHUD({
   muted,
   onFireStart,
   onFireEnd,
+  onAimChange,
   onReload,
   onEmp,
   onSelectWeapon,
@@ -39,6 +42,7 @@ export function GameHUD({
   onToggleCamera,
   onToggleGyro,
   onRecenterAr,
+  onPlaceArAnchor,
   onMoveInput,
   onDash,
   mpPlayers,
@@ -149,6 +153,26 @@ export function GameHUD({
         </div>
       )}
 
+      {/* WebXR Surface Detection Tap-to-Place Prompt */}
+      {hud.arTrackingMode === 'webxr' && !hud.arSurfacePlaced && (
+        <div className="pointer-events-auto fixed left-1/2 bottom-36 -translate-x-1/2 flex flex-col items-center gap-2">
+          <div className="hud-panel chamfer-btn px-4 py-2 text-xs sm:text-sm font-bold text-[#00D4FF] text-center whitespace-nowrap">
+            {hud.arSurfaceFound
+              ? 'تم رصد الأرض الحقيقية — اضغط لتثبيت ساحة القتال هنا'
+              : 'حرّك الكاميرا نحو الأرض لاكتشاف السطح...'}
+          </div>
+          {hud.arSurfaceFound && (
+            <button
+              type="button"
+              onClick={onPlaceArAnchor}
+              className="chamfer-btn bg-[#00D4FF] text-[#050912] font-bold px-5 py-2 text-xs cursor-pointer"
+            >
+              تثبيت الساحة الآن
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Boss Health Bar */}
       {hud.boss && (
         <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 w-[min(420px,82vw)] hud-panel-red px-4 py-2">
@@ -186,6 +210,25 @@ export function GameHUD({
             <div className="text-[10px] text-slate-400">الأعداء</div>
             <div className="font-mono-num text-base font-bold text-[#FF2E54] leading-tight">
               {hud.enemiesRemaining}
+            </div>
+          </div>
+          <div className="w-px h-7 bg-white/15 hidden sm:block" />
+          <div className="hidden sm:block text-[10px] leading-tight">
+            <div className="text-slate-400">التتبع</div>
+            <div
+              className={
+                hud.arTrackingMode === 'webxr'
+                  ? 'text-emerald-300 font-bold'
+                  : hud.arTrackingMode === 'camera_gyro'
+                    ? 'text-[#00D4FF] font-bold'
+                    : 'text-amber-300 font-bold'
+              }
+            >
+              {hud.arTrackingMode === 'webxr'
+                ? 'WebXR AR'
+                : hud.arTrackingMode === 'camera_gyro'
+                  ? 'كاميرا + جيرو'
+                  : 'بدون كاميرا'}
             </div>
           </div>
           {hud.combo > 1 && (
@@ -487,6 +530,23 @@ export function GameHUD({
             >
               <RotateCw className={`w-4 h-4 ${hud.isReloading ? 'animate-spin text-[#00D4FF]' : ''}`} />
               <span>{hud.isReloading ? 'شحن...' : 'شحن'}</span>
+            </button>
+
+            {/* AIM Precision Button (smooth ADS zoom & weapon centering) */}
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onAimChange(!hud.isAiming);
+              }}
+              className={`chamfer-btn h-12 px-3 flex flex-col items-center justify-center text-[11px] font-bold border transition-colors cursor-pointer select-none ${
+                hud.isAiming
+                  ? 'bg-amber-400/30 border-amber-400 text-amber-200'
+                  : 'hud-panel border-slate-500/60 text-slate-100 hover:border-amber-400'
+              }`}
+            >
+              <Focus className="w-4 h-4" />
+              <span>AIM</span>
             </button>
 
             {/* FIRE Button + Ammo readout */}

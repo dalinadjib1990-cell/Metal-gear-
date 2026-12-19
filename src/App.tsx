@@ -4,6 +4,7 @@ import { ArmoryModal } from './components/ArmoryModal';
 import { CampaignModal } from './components/CampaignModal';
 import { PauseModal, ResultModal } from './components/EndModal';
 import { GameHUD } from './components/GameHUD';
+import { MigrationPlanModal } from './components/MigrationPlanModal';
 import { MultiplayerModal } from './components/MultiplayerModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import {
@@ -63,6 +64,11 @@ const INITIAL_HUD: HudSnapshot = {
   radarBlips: [],
   popups: [],
   cameraActive: false,
+  arTrackingMode: 'none',
+  webxrSupported: false,
+  arSurfaceFound: false,
+  arSurfacePlaced: false,
+  isAiming: false,
   gyroActive: false,
   pointerLocked: false,
   targetLockedType: null,
@@ -84,6 +90,7 @@ export default function App() {
   const [showArmory, setShowArmory] = useState(false);
   const [showCampaign, setShowCampaign] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [showMigration, setShowMigration] = useState(false);
   const [mpStatus, setMpStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   const [mpRoom, setMpRoom] = useState<MpRoomState | null>(null);
   const [mpPlayerId, setMpPlayerId] = useState<string | null>(null);
@@ -348,6 +355,10 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
+        if (showMigration) {
+          setShowMigration(false);
+          return;
+        }
         if (showMultiplayer) {
           setShowMultiplayer(false);
           return;
@@ -393,6 +404,31 @@ export default function App() {
       upgrades: current.upgrades,
       sensitivity: current.settings.sensitivity,
     });
+  };
+
+  const handleStartRealAr = async () => {
+    soundEngine.playClick();
+    if (!hud.cameraActive) {
+      await engineRef.current?.setCameraEnabled(true);
+    }
+    startGame(
+      'campaign',
+      CAMPAIGN_STAGES[Math.min(save.campaignUnlockedStage, CAMPAIGN_STAGES.length) - 1].arenaId,
+      save.campaignUnlockedStage,
+    );
+  };
+
+  const handleStartWebXr = async () => {
+    soundEngine.playClick();
+    startGame(
+      'campaign',
+      CAMPAIGN_STAGES[Math.min(save.campaignUnlockedStage, CAMPAIGN_STAGES.length) - 1].arenaId,
+      save.campaignUnlockedStage,
+    );
+    const ok = await engineRef.current?.startWebXrSession(document.body);
+    if (!ok) {
+      await engineRef.current?.setCameraEnabled(true);
+    }
   };
 
   const handleToggleCamera = async () => {
@@ -513,7 +549,10 @@ export default function App() {
         <TitleOverlay
           save={save}
           cameraActive={hud.cameraActive}
+          webxrSupported={hud.webxrSupported}
           cameraNotice={cameraNotice}
+          onStartRealAr={() => void handleStartRealAr()}
+          onStartWebXr={() => void handleStartWebXr()}
           onQuickPlay={() =>
             startGame(
               'campaign',
@@ -535,6 +574,10 @@ export default function App() {
             mpClientRef.current?.connect();
             setShowMultiplayer(true);
           }}
+          onOpenMigrationReport={() => {
+            soundEngine.playClick();
+            setShowMigration(true);
+          }}
           onToggleCamera={() => void handleToggleCamera()}
           onToggleMute={handleToggleMute}
         />
@@ -548,6 +591,7 @@ export default function App() {
           muted={save.settings.muted}
           onFireStart={() => engineRef.current?.setFiring(true)}
           onFireEnd={() => engineRef.current?.setFiring(false)}
+          onAimChange={(active) => engineRef.current?.setAiming(active)}
           onReload={() => engineRef.current?.triggerReload()}
           onEmp={() => engineRef.current?.triggerEmp()}
           onSelectWeapon={(wid) => engineRef.current?.equipWeapon(wid)}
@@ -559,6 +603,7 @@ export default function App() {
           onToggleCamera={() => void handleToggleCamera()}
           onToggleGyro={() => void handleToggleGyro()}
           onRecenterAr={() => engineRef.current?.recenterArAnchor()}
+          onPlaceArAnchor={() => engineRef.current?.placeArArenaAtReticle()}
           onMoveInput={(x, y) => engineRef.current?.setMoveInput(x, y)}
           onDash={() => engineRef.current?.triggerDash()}
           mpPlayers={lastMatch.mode === 'multiplayer' ? mpRoom?.players : undefined}
@@ -642,6 +687,14 @@ export default function App() {
           onLeaveRoom={() => mpClientRef.current?.leaveRoom()}
           onSetArena={(arenaId) => mpClientRef.current?.setArena(arenaId)}
           onStartMatch={() => mpClientRef.current?.startMatch()}
+        />
+      )}
+      {/* Unity AR Foundation / ARCore Technical Migration Report Modal */}
+      {showMigration && (
+        <MigrationPlanModal
+          webxrSupported={hud.webxrSupported}
+          cameraActive={hud.cameraActive}
+          onClose={() => setShowMigration(false)}
         />
       )}
     </div>
