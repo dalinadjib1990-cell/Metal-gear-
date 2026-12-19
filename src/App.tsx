@@ -559,7 +559,8 @@ export default function App() {
           onToggleCamera={() => void handleToggleCamera()}
           onToggleGyro={() => void handleToggleGyro()}
           onRecenterAr={() => engineRef.current?.recenterArAnchor()}
-          onStrafe={(dir) => engineRef.current?.setStrafe(dir)}
+          onMoveInput={(x, y) => engineRef.current?.setMoveInput(x, y)}
+          onDash={() => engineRef.current?.triggerDash()}
           mpPlayers={lastMatch.mode === 'multiplayer' ? mpRoom?.players : undefined}
           mpRoomCode={lastMatch.mode === 'multiplayer' ? mpRoom?.code : null}
         />

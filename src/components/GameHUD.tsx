@@ -1,4 +1,5 @@
-import { Camera, CameraOff, ChevronLeft, ChevronRight, Compass, Crosshair, Pause, RotateCw, Volume2, VolumeX, Zap } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Camera, CameraOff, Compass, Crosshair, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
 import { WEAPON_ORDER, WEAPONS } from '../data/gameData';
 import { MpPlayerInfo } from '../net/multiplayerClient';
 import { HudSnapshot, WeaponId } from '../types/game';
@@ -18,7 +19,8 @@ interface GameHUDProps {
   onToggleCamera: () => void;
   onToggleGyro: () => void;
   onRecenterAr: () => void;
-  onStrafe: (dir: number) => void;
+  onMoveInput: (x: number, y: number) => void;
+  onDash: () => void;
   mpPlayers?: MpPlayerInfo[];
   mpRoomCode?: string | null;
 }
@@ -37,10 +39,42 @@ export function GameHUD({
   onToggleCamera,
   onToggleGyro,
   onRecenterAr,
-  onStrafe,
+  onMoveInput,
+  onDash,
   mpPlayers,
   mpRoomCode,
 }: GameHUDProps) {
+  const joyBaseRef = useRef<HTMLDivElement | null>(null);
+  const joyPointerIdRef = useRef<number | null>(null);
+  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [joyActive, setJoyActive] = useState(false);
+
+  const updateJoystick = (clientX: number, clientY: number) => {
+    const el = joyBaseRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxR = rect.width * 0.36;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    setJoyKnob({ x: dx, y: dy });
+    // Invert screen Y so dragging up moves forward (+y)
+    onMoveInput(dx / maxR, -dy / maxR);
+  };
+
+  const resetJoystick = () => {
+    joyPointerIdRef.current = null;
+    setJoyActive(false);
+    setJoyKnob({ x: 0, y: 0 });
+    onMoveInput(0, 0);
+  };
+
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const shieldPct = Math.max(0, Math.min(100, (hud.shield / hud.maxShield) * 100));
   const energyPct = Math.max(0, Math.min(100, (hud.energy / hud.maxEnergy) * 100));
@@ -260,37 +294,81 @@ export function GameHUD({
         </div>
       </div>
 
-      {/* Bottom Perimeter Cluster */}
-      <div className="fixed bottom-3 inset-x-3 flex items-end justify-between gap-3">
-        {/* Bottom-Right (RTL start): Health, Shield, Energy + Mobile Dodge Strafe */}
-        <div className="flex flex-col gap-2">
-          <div className="pointer-events-auto flex items-center gap-1.5">
+      {/* Bottom Perimeter Cluster (physical LTR: left thumb = move, right thumb = fire) */}
+      <div dir="ltr" className="fixed bottom-3 inset-x-3 flex items-end justify-between gap-3">
+        {/* Bottom-Left: Virtual Movement Joystick + Dash + Health/Shield/Energy */}
+        <div className="flex flex-col items-start gap-2.5">
+          <div className="pointer-events-auto flex items-end gap-2.5">
+            {/* Tactile Dual-Touch Virtual Joystick */}
+            <div
+              ref={joyBaseRef}
+              role="application"
+              aria-label="عصا الحركة"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                joyPointerIdRef.current = e.pointerId;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setJoyActive(true);
+                updateJoystick(e.clientX, e.clientY);
+              }}
+              onPointerMove={(e) => {
+                if (joyPointerIdRef.current !== e.pointerId) return;
+                e.stopPropagation();
+                updateJoystick(e.clientX, e.clientY);
+              }}
+              onPointerUp={(e) => {
+                if (joyPointerIdRef.current !== e.pointerId) return;
+                e.stopPropagation();
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                resetJoystick();
+              }}
+              onPointerCancel={(e) => {
+                if (joyPointerIdRef.current !== e.pointerId) return;
+                e.stopPropagation();
+                resetJoystick();
+              }}
+              className={`relative w-24 h-24 rounded-full select-none touch-none flex items-center justify-center border transition-colors cursor-pointer ${
+                joyActive
+                  ? 'bg-[#070d19]/85 border-[#00D4FF]'
+                  : 'bg-[#070d19]/65 border-[#00D4FF]/45'
+              }`}
+            >
+              {/* Directional ticks */}
+              <div className="absolute inset-2 rounded-full border border-dashed border-[#00D4FF]/25 pointer-events-none" />
+              <div className="absolute top-1.5 w-1.5 h-1.5 rotate-45 border-t border-l border-[#00D4FF]/60 pointer-events-none" />
+              <div className="absolute bottom-1.5 w-1.5 h-1.5 rotate-45 border-b border-r border-[#00D4FF]/60 pointer-events-none" />
+              <div className="absolute left-1.5 w-1.5 h-1.5 rotate-45 border-b border-l border-[#00D4FF]/60 pointer-events-none" />
+              <div className="absolute right-1.5 w-1.5 h-1.5 rotate-45 border-t border-r border-[#00D4FF]/60 pointer-events-none" />
+              {/* Thumb knob */}
+              <div
+                className={`w-10 h-10 rounded-full border-2 pointer-events-none transition-colors ${
+                  joyActive
+                    ? 'bg-[#00D4FF]/40 border-[#00D4FF] shadow-[0_0_16px_rgba(0,212,255,0.55)]'
+                    : 'bg-[#00D4FF]/20 border-[#00D4FF]/80'
+                }`}
+                style={{
+                  transform: `translate3d(${joyKnob.x}px, ${joyKnob.y}px, 0)`,
+                }}
+              />
+            </div>
+
+            {/* Quick Dash / Dodge Button */}
             <button
               type="button"
-              onPointerDown={() => onStrafe(1)}
-              onPointerUp={() => onStrafe(0)}
-              onPointerCancel={() => onStrafe(0)}
-              onPointerLeave={() => onStrafe(0)}
-              aria-label="تفادي يمين"
-              className="hud-panel px-3 py-1.5 text-slate-200 hover:border-[#00D4FF] active:bg-[#00D4FF]/25 cursor-pointer flex items-center gap-1 text-[11px]"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onDash();
+              }}
+              aria-label="اندفاع وتفادي"
+              className="hud-panel chamfer-btn h-11 px-3 text-[#00D4FF] hover:border-[#00D4FF] active:bg-[#00D4FF]/25 cursor-pointer flex items-center gap-1.5 text-xs font-bold select-none"
             >
-              <ChevronRight className="w-4 h-4" />
-              <span className="hidden sm:inline">تفادي</span>
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => onStrafe(-1)}
-              onPointerUp={() => onStrafe(0)}
-              onPointerCancel={() => onStrafe(0)}
-              onPointerLeave={() => onStrafe(0)}
-              aria-label="تفادي يسار"
-              className="hud-panel px-3 py-1.5 text-slate-200 hover:border-[#00D4FF] active:bg-[#00D4FF]/25 cursor-pointer flex items-center gap-1 text-[11px]"
-            >
-              <span className="hidden sm:inline">تفادي</span>
-              <ChevronLeft className="w-4 h-4" />
+              <Wind className="w-4 h-4" />
+              <span>اندفاع</span>
             </button>
           </div>
-          <div className="hud-panel chamfer-btn p-3 w-48 sm:w-60 space-y-2">
+          <div dir="rtl" className="hud-panel chamfer-btn p-3 w-48 sm:w-60 space-y-2">
           <div>
             <div className="flex justify-between text-[11px] mb-0.5">
               <span className="text-rose-200 font-semibold">الصحة</span>

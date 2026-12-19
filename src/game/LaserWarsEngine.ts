@@ -9,6 +9,7 @@ import {
   WEAPONS,
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
+import { MpRoomState } from '../net/multiplayerClient';
 import {
   ArenaId,
   EnemyType,
@@ -19,15 +20,18 @@ import {
   WeaponId,
   WeaponUpgradeState,
 } from '../types/game';
-import { MpRoomState } from '../net/multiplayerClient';
 import {
-  buildArenaProps,
+  ArenaCollider,
+  buildArenaData,
+  CoverNode,
   createEnemyModel,
   createWeaponViewModel,
   EnemyMeshBundle,
   WeaponViewBundle,
 } from './models';
-import { createArenaFloorTexture } from './textures';
+import { createArenaFloorPbr, FloorPbrSet } from './textures';
+
+type EnemyAiState = 'advance' | 'seek_cover' | 'in_cover' | 'peek_shoot' | 'flank' | 'dying';
 
 interface ActiveEnemy {
   id: number;
@@ -44,22 +48,28 @@ interface ActiveEnemy {
   stunRemaining: number;
   slowRemaining: number;
   hitFlashRemaining: number;
+  staggerRemaining: number;
   dodgeCooldown: number;
   dodgeVel: THREE.Vector3;
-  angle: number;
-  radius: number;
-  targetRadius: number;
+  aiState: EnemyAiState;
+  stateTimer: number;
+  targetCover: CoverNode | null;
+  crouchAmount: number;
+  walkCycle: number;
   strafeDir: number;
   bobPhase: number;
   shieldTriggered: boolean;
   shieldRemaining: number;
+  deathTimer: number;
   dead: boolean;
 }
 
-interface LaserBeam {
+interface MovingLaserBolt {
   mesh: THREE.Mesh;
-  life: number;
-  maxLife: number;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  progress: number;
+  duration: number;
 }
 
 interface LightningArc {
@@ -141,9 +151,12 @@ export class LaserWarsEngine {
   private camera: THREE.PerspectiveCamera;
   private weaponPivot: THREE.Group;
   private floorMesh: THREE.Mesh;
-  private arenaProps: THREE.Group | null = null;
+  private floorPbr: FloorPbrSet | null = null;
+  private arenaGroup: THREE.Group | null = null;
+  private arenaColliders: ArenaCollider[] = [];
+  private coverNodes: CoverNode[] = [];
+  private wallHitMeshes: THREE.Object3D[] = [];
   private envTexture: THREE.Texture | null = null;
-  private floorTexture: THREE.CanvasTexture | null = null;
 
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -155,21 +168,21 @@ export class LaserWarsEngine {
   private lastTime = 0;
   private hudEmitTimer = 0;
 
-  // Shared effect pools
-  private beams: LaserBeam[] = [];
+  // Effect pools
+  private bolts: MovingLaserBolt[] = [];
   private arcs: LightningArc[] = [];
   private particles: Particle[] = [];
   private rings: ShockRing[] = [];
   private enemyBolts: EnemyBolt[] = [];
   private particleGeo = new THREE.OctahedronGeometry(0.11, 0);
-  private boltGeo = new THREE.SphereGeometry(0.22, 8, 8);
+  private boltGeo = new THREE.SphereGeometry(0.2, 8, 8);
   private boltMat = new THREE.MeshBasicMaterial({ color: 0xff2e54 });
 
-  // Showcase enemies on title screen
+  // Title showcase
   private showcaseGroup = new THREE.Group();
   private showcaseActive = true;
 
-  // Game state
+  // Match state
   private phase: 'title' | 'playing' | 'paused' | 'ended' = 'title';
   private mode: GameMode = 'campaign';
   private arenaId: ArenaId = 'room';
@@ -186,15 +199,19 @@ export class LaserWarsEngine {
   private enemies: ActiveEnemy[] = [];
   private nextEnemyId = 1;
 
-  // Player state
+  // Player FPS state (true 3D movement!)
+  private playerPos = new THREE.Vector3(0, 1.68, 4.5);
+  private moveInput = new THREE.Vector2(0, 0); // virtual joystick (x=right, y=forward)
+  private dashTimer = 0;
+  private dashCooldown = 0;
+  private dashDir = new THREE.Vector2(0, 0);
+  private walkBobPhase = 0;
+
   private yaw = 0;
   private pitch = 0;
   private targetYaw = 0;
   private targetPitch = 0;
   private sensitivity = 1.0;
-  private strafeOffset = 0;
-  private strafeTarget = 0;
-  private strafeInput = 0;
 
   private hp = 100;
   private maxHp = 100;
@@ -223,7 +240,7 @@ export class LaserWarsEngine {
   private weaponRecoil = 0;
   private weaponBobTime = 0;
 
-  // Stats & juice
+  // Stats & feedback
   private score = 0;
   private combo = 0;
   private maxCombo = 0;
@@ -247,7 +264,7 @@ export class LaserWarsEngine {
   private targetLockedType: EnemyType | null = null;
   private targetLockName: string | null = null;
 
-  // Input state
+  // Inputs
   private heldKeys = new Set<string>();
   private isFiringHeld = false;
   private isDragging = false;
@@ -290,11 +307,14 @@ export class LaserWarsEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.18;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight,
+    );
     this.renderer.setClearColor(0x050912, 1);
 
     container.appendChild(this.renderer.domElement);
@@ -304,7 +324,7 @@ export class LaserWarsEngine {
 
     this.scene = new THREE.Scene();
 
-    // Studio reflection map (RoomEnvironment)
+    // Studio metallic reflection map
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envTexture;
@@ -312,54 +332,57 @@ export class LaserWarsEngine {
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 180);
+    this.camera = new THREE.PerspectiveCamera(70, width / height, 0.1, 180);
     this.camera.rotation.order = 'YXZ';
-    this.camera.position.set(0, 1.65, 0);
+    this.camera.position.copy(this.playerPos);
 
-    // Weapon viewmodel rig attached to camera
+    // Weapon viewmodel rig attached to FPS camera
     this.weaponPivot = new THREE.Group();
-    this.weaponPivot.position.set(0.32, -0.28, -0.44);
+    this.weaponPivot.position.set(0.32, -0.26, -0.44);
     this.camera.add(this.weaponPivot);
     this.scene.add(this.camera);
 
-    // Lights
-    this.hemiLight = new THREE.HemisphereLight(0x3b82f6, 0x0f172a, 0.9);
+    // 3-point Sci-Fi studio lighting rig
+    this.hemiLight = new THREE.HemisphereLight(0x4b9eff, 0x0f172a, 0.95);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xdbeeff, 1.9);
-    this.keyLight.position.set(12, 24, 14);
+    this.keyLight = new THREE.DirectionalLight(0xeef6ff, 2.1);
+    this.keyLight.position.set(14, 26, 12);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 1024;
     this.keyLight.shadow.mapSize.height = 1024;
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 65;
-    const d = 24;
+    this.keyLight.shadow.camera.far = 70;
+    const d = 26;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
-    this.keyLight.shadow.bias = -0.0005;
-    this.keyLight.shadow.normalBias = 0.02;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.025;
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x00d4ff, 1.05);
-    this.rimLight.position.set(-14, 10, -18);
+    this.rimLight = new THREE.DirectionalLight(0x00d4ff, 1.35);
+    this.rimLight.position.set(-16, 10, -18);
     this.scene.add(this.rimLight);
 
-    // Ground plane
+    // Ground plane with full PBR maps
     this.floorMesh = new THREE.Mesh(
-      new THREE.CircleGeometry(46, 64),
+      new THREE.CircleGeometry(36, 64),
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        roughness: 0.72,
-        metalness: 0.18,
+        roughness: 0.65,
+        metalness: 0.35,
+        bumpScale: 0.04,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.5,
       }),
     );
     this.floorMesh.rotation.x = -Math.PI / 2;
     this.floorMesh.receiveShadow = true;
     this.scene.add(this.floorMesh);
 
-    // Prebuild weapon views
+    // Prebuild all 4 sculpted FPS weapon viewmodels
     (['laser', 'plasma', 'electric', 'sniper'] as WeaponId[]).forEach((wid) => {
       const view = createWeaponViewModel(wid);
       view.group.visible = false;
@@ -368,7 +391,6 @@ export class LaserWarsEngine {
     });
     this.equipWeaponVisual('laser');
 
-    // Initial arena & title showcase
     this.applyArena('room');
     this.setupTitleShowcase();
 
@@ -387,16 +409,16 @@ export class LaserWarsEngine {
     this.weaponPivot.visible = false;
 
     const scout = createEnemyModel('scout');
-    scout.group.position.set(-2.9, 0, -6.2);
-    scout.group.rotation.y = 0.45;
+    scout.group.position.set(-3.2, 0, -5.8);
+    scout.group.rotation.y = 0.42;
 
     const assault = createEnemyModel('assault');
     assault.group.position.set(0.2, 0, -7.8);
-    assault.group.rotation.y = -0.1;
+    assault.group.rotation.y = -0.08;
 
     const drone = createEnemyModel('drone');
-    drone.group.position.set(3.2, 2.7, -5.8);
-    drone.group.rotation.y = -0.5;
+    drone.group.position.set(3.4, 2.75, -5.5);
+    drone.group.rotation.y = -0.45;
 
     this.showcaseGroup.userData = { scout, assault, drone };
     this.showcaseGroup.add(scout.group, assault.group, drone.group);
@@ -415,15 +437,17 @@ export class LaserWarsEngine {
     this.arenaId = arenaId;
     const cfg = ARENAS[arenaId];
 
-    if (this.floorTexture) {
-      this.floorTexture.dispose();
-    }
-    this.floorTexture = createArenaFloorTexture(
+    this.floorPbr?.dispose();
+    this.floorPbr = createArenaFloorPbr(
       arenaId,
       this.renderer.capabilities.getMaxAnisotropy(),
     );
     const floorMat = this.floorMesh.material as THREE.MeshStandardMaterial;
-    floorMat.map = this.floorTexture;
+    floorMat.map = this.floorPbr.map;
+    floorMat.bumpMap = this.floorPbr.bumpMap;
+    floorMat.roughnessMap = this.floorPbr.roughnessMap;
+    floorMat.emissiveMap = this.floorPbr.emissiveMap;
+    floorMat.emissiveIntensity = arenaId === 'garden' ? 0.45 : 0.7;
     floorMat.needsUpdate = true;
 
     this.keyLight.color.setHex(cfg.keyLightColor);
@@ -433,12 +457,16 @@ export class LaserWarsEngine {
     this.hemiLight.intensity = cfg.hemiIntensity;
     this.rimLight.color.setHex(cfg.accentColor);
 
-    if (this.arenaProps) {
-      this.scene.remove(this.arenaProps);
-      this.arenaProps = null;
+    if (this.arenaGroup) {
+      this.scene.remove(this.arenaGroup);
+      this.arenaGroup = null;
     }
-    this.arenaProps = buildArenaProps(arenaId);
-    this.scene.add(this.arenaProps);
+    const arenaData = buildArenaData(arenaId);
+    this.arenaGroup = arenaData.group;
+    this.arenaColliders = arenaData.colliders;
+    this.coverNodes = arenaData.coverNodes;
+    this.wallHitMeshes = arenaData.wallHitMeshes;
+    this.scene.add(this.arenaGroup);
 
     this.syncCameraVisualMode();
   }
@@ -446,18 +474,17 @@ export class LaserWarsEngine {
   private syncCameraVisualMode(): void {
     const cfg = ARENAS[this.arenaId];
     if (this.cameraActive) {
-      // Transparent WebGL overlay over live rear camera feed
       this.renderer.setClearColor(0x000000, 0);
       this.scene.background = null;
       this.scene.fog = null;
       this.floorMesh.visible = false;
-      if (this.arenaProps) this.arenaProps.visible = false;
+      if (this.arenaGroup) this.arenaGroup.visible = false;
     } else {
       this.renderer.setClearColor(cfg.fogColor, 1);
       this.scene.background = new THREE.Color(cfg.fogColor);
       this.scene.fog = new THREE.FogExp2(cfg.fogColor, cfg.fogDensity);
       this.floorMesh.visible = true;
-      if (this.arenaProps) this.arenaProps.visible = true;
+      if (this.arenaGroup) this.arenaGroup.visible = true;
     }
   }
 
@@ -491,7 +518,7 @@ export class LaserWarsEngine {
     } catch {
       this.cameraActive = false;
       this.syncCameraVisualMode();
-      this.callbacks.onCameraError('تعذر تشغيل الكاميرا (تحقق من الأذونات أو عدم وجود كاميرا). ستعمل اللعبة في الساحة ثلاثية الأبعاد.');
+      this.callbacks.onCameraError('تعذر تشغيل الكاميرا (تحقق من الأذونات). تعمل اللعبة في الساحة ثلاثية الأبعاد.');
       this.emitHud();
       return false;
     }
@@ -502,9 +529,7 @@ export class LaserWarsEngine {
       this.cameraStream.getTracks().forEach((t) => t.stop());
       this.cameraStream = null;
     }
-    if (this.videoEl) {
-      this.videoEl.srcObject = null;
-    }
+    if (this.videoEl) this.videoEl.srcObject = null;
     this.cameraActive = false;
     this.syncCameraVisualMode();
     this.emitHud();
@@ -546,6 +571,38 @@ export class LaserWarsEngine {
     this.sensitivity = THREE.MathUtils.clamp(val, 0.4, 2.2);
   }
 
+  public setMoveInput(x: number, y: number): void {
+    this.moveInput.set(THREE.MathUtils.clamp(x, -1, 1), THREE.MathUtils.clamp(y, -1, 1));
+  }
+
+  public setStrafe(dir: number): void {
+    this.moveInput.x = THREE.MathUtils.clamp(dir, -1, 1);
+  }
+
+  public triggerDash(): void {
+    if (this.phase !== 'playing' || this.dashCooldown > 0) return;
+    const dx = this.moveInput.x || (this.heldKeys.has('KeyD') ? 1 : 0) - (this.heldKeys.has('KeyA') ? 1 : 0);
+    const dy = this.moveInput.y || (this.heldKeys.has('KeyW') ? 1 : 0) - (this.heldKeys.has('KeyS') ? 1 : 0);
+    if (Math.hypot(dx, dy) > 0.1) {
+      this.dashDir.set(dx, dy).normalize();
+    } else {
+      this.dashDir.set(0, -1); // quick back-dash dodge!
+    }
+    this.dashTimer = 0.2;
+    this.dashCooldown = 1.4;
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.08);
+    soundEngine.playClick();
+  }
+
+  public recenterArAnchor(): void {
+    this.gyroBaseAlpha = null;
+    this.gyroBaseBeta = null;
+    this.targetYaw = 0;
+    this.targetPitch = 0.02;
+    soundEngine.playClick();
+    this.triggerWaveBanner('تم تثبيت اتجاه ساحة المعركة');
+  }
+
   public startMatch(opts: StartMatchOptions): void {
     soundEngine.unlock();
     this.clearShowcase();
@@ -578,7 +635,6 @@ export class LaserWarsEngine {
       this.speedBoost = 1;
       this.stageHasBoss = true;
     } else {
-      // Survival endless
       this.totalWaves = 999;
       this.enemyMult = 0.92;
       this.speedBoost = 1;
@@ -605,17 +661,18 @@ export class LaserWarsEngine {
     this.shakeIntensity = 0;
     this.popups = [];
 
+    this.playerPos.set(0, 1.68, 4.8);
+    this.moveInput.set(0, 0);
+    this.dashTimer = 0;
+    this.dashCooldown = 0;
     this.yaw = 0;
     this.pitch = 0.02;
     this.targetYaw = 0;
     this.targetPitch = 0.02;
-    this.camera.position.set(0, 1.65, 0);
+    this.camera.position.copy(this.playerPos);
     this.camera.rotation.set(this.pitch, this.yaw, 0);
     this.weaponPivot.visible = true;
 
-    this.strafeOffset = 0;
-    this.strafeTarget = 0;
-    this.strafeInput = 0;
     this.equipWeapon(opts.weaponId);
     this.phase = 'playing';
     if (opts.mode !== 'multiplayer') {
@@ -624,20 +681,6 @@ export class LaserWarsEngine {
       this.triggerWaveBanner('معركة جماعية — الموجة 1');
     }
     this.emitHud();
-  }
-
-  public setStrafe(dir: number): void {
-    this.strafeInput = Math.max(-1, Math.min(1, dir));
-  }
-
-  public recenterArAnchor(): void {
-    this.gyroBaseAlpha = null;
-    this.gyroBaseBeta = null;
-    this.targetYaw = 0;
-    this.targetPitch = 0.02;
-    this.strafeTarget = 0;
-    soundEngine.playClick();
-    this.triggerWaveBanner('تم تثبيت اتجاه ساحة المعركة');
   }
 
   public syncMultiplayerRoom(room: MpRoomState, myPlayerId: string | null): void {
@@ -652,25 +695,24 @@ export class LaserWarsEngine {
     }
 
     const incomingIds = new Set(room.enemies.map((e) => e.id));
-    // Remove enemies no longer on server
     for (let i = this.enemies.length - 1; i >= 0; i--) {
-      if (!incomingIds.has(this.enemies[i].id)) {
+      if (!incomingIds.has(this.enemies[i].id) && this.enemies[i].aiState !== 'dying') {
         this.scene.remove(this.enemies[i].bundle.group);
         this.enemies.splice(i, 1);
       }
     }
 
-    // Add/Update authoritative enemies (idempotent)
     for (const se of room.enemies) {
       let local = this.enemies.find((e) => e.id === se.id);
+      const tx = Math.sin(se.angle) * se.radius;
+      const tz = -Math.cos(se.angle) * se.radius;
       if (!local) {
         const cfg = ENEMY_CONFIG[se.type];
         const bundle = createEnemyModel(se.type);
-        bundle.group.position.set(
-          Math.sin(se.angle) * se.radius,
-          se.y,
-          -Math.cos(se.angle) * se.radius,
-        );
+        bundle.group.position.set(tx, se.y, tz);
+        bundle.group.userData.serverX = tx;
+        bundle.group.userData.serverY = se.y;
+        bundle.group.userData.serverZ = tz;
         this.scene.add(bundle.group);
         local = {
           id: se.id,
@@ -682,60 +724,63 @@ export class LaserWarsEngine {
           damage: cfg.damage,
           fireInterval: cfg.fireInterval,
           windupTime: cfg.windupTime,
-          fireCooldown: 2.0 + Math.random() * 1.5,
+          fireCooldown: 2.2 + Math.random() * 1.4,
           windupRemaining: 0,
           stunRemaining: se.stunned ? 1.5 : 0,
           slowRemaining: 0,
           hitFlashRemaining: 0,
+          staggerRemaining: 0,
           dodgeCooldown: 99,
           dodgeVel: new THREE.Vector3(),
-          angle: se.angle,
-          radius: se.radius,
-          targetRadius: se.radius,
+          aiState: 'advance',
+          stateTimer: 2,
+          targetCover: null,
+          crouchAmount: 0,
+          walkCycle: Math.random() * Math.PI * 2,
           strafeDir: 1,
           bobPhase: Math.random() * Math.PI * 2,
           shieldTriggered: false,
           shieldRemaining: 0,
+          deathTimer: 0,
           dead: false,
         };
         this.enemies.push(local);
       } else {
         local.hp = se.hp;
         local.maxHp = se.maxHp;
-        local.angle = se.angle;
-        local.radius = se.radius;
+        local.bundle.group.userData.serverX = tx;
         local.bundle.group.userData.serverY = se.y;
+        local.bundle.group.userData.serverZ = tz;
         local.stunRemaining = se.stunned ? Math.max(local.stunRemaining, 0.35) : 0;
       }
     }
   }
 
   public spawnRemoteBeam(colorStr: string, weaponId: WeaponId, end: [number, number, number]): void {
-    const start = new THREE.Vector3(Math.random() > 0.5 ? 2.4 : -2.4, 1.45, 0.6);
+    const start = new THREE.Vector3(Math.random() > 0.5 ? 2.4 : -2.4, 1.45, 5.2);
     const target = new THREE.Vector3(end[0], end[1], end[2]);
     const colorHex = new THREE.Color(colorStr).getHex();
-    const radius = weaponId === 'plasma' ? 0.085 : weaponId === 'sniper' ? 0.055 : 0.032;
-    this.spawnBeam(start, target, colorHex, radius, 0.14);
+    const radius = weaponId === 'plasma' ? 0.085 : weaponId === 'sniper' ? 0.055 : 0.035;
+    this.spawnMovingBolt(start, target, colorHex, radius, 0.14);
   }
 
   public triggerRemoteEmp(playerName: string): void {
     this.empFlashSeq += 1;
     soundEngine.playEmp();
-    this.spawnShockRing(new THREE.Vector3(0, 0.15, -2), 0x00d4ff, 26, 0.65);
+    this.spawnShockRing(new THREE.Vector3(this.playerPos.x, 0.18, this.playerPos.z - 2), 0x00d4ff, 26, 0.65);
     this.triggerWaveBanner(`نبضة EMP من ${playerName}`);
   }
 
   public triggerRemoteKill(enemyId: number, killerName: string, enemyType: EnemyType): void {
-    const idx = this.enemies.findIndex((e) => e.id === enemyId);
-    if (idx !== -1) {
-      const e = this.enemies[idx];
-      const pos = e.bundle.group.position.clone();
+    const found = this.enemies.find((e) => e.id === enemyId);
+    if (found && found.aiState !== 'dying') {
+      found.aiState = 'dying';
+      found.deathTimer = 0.85;
+      found.dead = true;
+      const pos = found.bundle.group.position.clone();
       pos.y += enemyType === 'boss' ? 2.2 : enemyType === 'drone' ? 0 : 1.1;
-      this.spawnBurst(pos, enemyType === 'boss' ? 0xff2e54 : 0x00d4ff, enemyType === 'boss' ? 32 : 16);
-      this.spawnShockRing(pos, 0xff2e54, enemyType === 'boss' ? 7 : 3, 0.4);
+      this.spawnBurst(pos, enemyType === 'boss' ? 0xff2e54 : 0x00d4ff, enemyType === 'boss' ? 32 : 18);
       soundEngine.playExplosion(enemyType === 'boss', this.computePan(pos));
-      this.scene.remove(e.bundle.group);
-      this.enemies.splice(idx, 1);
     }
     if (killerName) {
       this.popups.push({
@@ -784,7 +829,7 @@ export class LaserWarsEngine {
       try {
         void el.requestPointerLock();
       } catch {
-        // Ignore in restricted iframe
+        // Ignore in sandboxed iframe
       }
     }
   }
@@ -814,7 +859,7 @@ export class LaserWarsEngine {
     this.ammo = stats.magSize;
     this.isReloading = false;
     this.reloadTimer = 0;
-    this.fireCooldown = 0.15;
+    this.fireCooldown = 0.14;
     soundEngine.playClick();
     this.emitHud();
   }
@@ -847,7 +892,7 @@ export class LaserWarsEngine {
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.35);
     soundEngine.playEmp();
 
-    this.spawnShockRing(new THREE.Vector3(0, 0.15, -2), 0x00d4ff, 26, 0.65);
+    this.spawnShockRing(new THREE.Vector3(this.playerPos.x, 0.18, this.playerPos.z), 0x00d4ff, 26, 0.65);
 
     if (this.mode === 'multiplayer') {
       this.callbacks.onMpEmp?.();
@@ -856,11 +901,11 @@ export class LaserWarsEngine {
     }
 
     for (const enemy of this.enemies) {
-      if (enemy.dead) continue;
+      if (enemy.dead || enemy.aiState === 'dying') continue;
       enemy.stunRemaining = 2.4;
       enemy.windupRemaining = 0;
-      enemy.bundle.telegraphMaterial.emissiveIntensity = 0.4;
-      this.damageEnemy(enemy, Math.round(55 + this.wave * 6), false, true, false);
+      enemy.bundle.telegraphMaterial.emissiveIntensity = 0.5;
+      this.damageEnemy(enemy, Math.round(58 + this.wave * 6), false, true, false);
     }
     this.emitHud();
   }
@@ -872,13 +917,9 @@ export class LaserWarsEngine {
 
     for (let i = 0; i < baseCount; i++) {
       const r = Math.random();
-      if (waveNum >= 3 && r > 0.72) {
-        queue.push('assault');
-      } else if (waveNum >= 2 && r > 0.4) {
-        queue.push('drone');
-      } else {
-        queue.push('scout');
-      }
+      if (waveNum >= 3 && r > 0.7) queue.push('assault');
+      else if (waveNum >= 2 && r > 0.4) queue.push('drone');
+      else queue.push('scout');
     }
 
     const spawnBossNow =
@@ -894,7 +935,7 @@ export class LaserWarsEngine {
     }
 
     this.waveSpawnQueue = queue;
-    this.spawnTimer = 0.4;
+    this.spawnTimer = 0.35;
   }
 
   private triggerWaveBanner(text: string): void {
@@ -908,12 +949,14 @@ export class LaserWarsEngine {
     const waveScale = 1 + (this.wave - 1) * 0.14;
     const maxHp = Math.round(cfg.baseHp * this.enemyMult * waveScale);
 
-    // Spawn mostly inside forward arc so action feels responsive immediately
-    const angle = (Math.random() - 0.5) * Math.PI * 1.15;
-    const radius = type === 'boss' ? 17 : 15 + Math.random() * 8;
-    const y = type === 'drone' ? 2.4 + Math.random() * 1.4 : 0;
+    // Spawn around outer arena perimeter opposite/flanking player
+    const angle = (Math.random() - 0.5) * Math.PI * 1.4;
+    const radius = type === 'boss' ? 16.5 : 14 + Math.random() * 6;
+    const y = type === 'drone' ? 2.6 + Math.random() * 1.2 : 0;
+    const sx = THREE.MathUtils.clamp(Math.sin(angle) * radius, -19, 19);
+    const sz = THREE.MathUtils.clamp(-Math.cos(angle) * radius, -19, 14);
 
-    bundle.group.position.set(Math.sin(angle) * radius, y, -Math.cos(angle) * radius);
+    bundle.group.position.set(sx, y, sz);
     this.scene.add(bundle.group);
 
     this.enemies.push({
@@ -926,22 +969,55 @@ export class LaserWarsEngine {
       damage: Math.round(cfg.damage * (1 + (this.wave - 1) * 0.08)),
       fireInterval: Math.max(1.5, cfg.fireInterval / (1 + (this.wave - 1) * 0.04)),
       windupTime: cfg.windupTime,
-      fireCooldown: 1.3 + Math.random() * 1.6,
+      fireCooldown: 1.2 + Math.random() * 1.6,
       windupRemaining: 0,
       stunRemaining: 0,
       slowRemaining: 0,
       hitFlashRemaining: 0,
-      dodgeCooldown: 1.4 + Math.random() * 1.8,
+      staggerRemaining: 0,
+      dodgeCooldown: 1.2 + Math.random() * 1.6,
       dodgeVel: new THREE.Vector3(),
-      angle,
-      radius,
-      targetRadius: type === 'boss' ? 11.5 : type === 'assault' ? 10 : type === 'drone' ? 9.5 : 7.5,
+      aiState: type === 'assault' && this.coverNodes.length > 0 ? 'seek_cover' : 'advance',
+      stateTimer: 2.0 + Math.random() * 2.0,
+      targetCover: null,
+      crouchAmount: 0,
+      walkCycle: Math.random() * Math.PI * 2,
       strafeDir: Math.random() > 0.5 ? 1 : -1,
       bobPhase: Math.random() * Math.PI * 2,
       shieldTriggered: false,
       shieldRemaining: 0,
+      deathTimer: 0,
       dead: false,
     });
+  }
+
+  private resolveCollisions(pos: THREE.Vector3, radius: number): void {
+    // Keep inside circular arena boundary
+    const dist = Math.hypot(pos.x, pos.z);
+    const maxR = 21.6 - radius;
+    if (dist > maxR && dist > 0.001) {
+      pos.x = (pos.x / dist) * maxR;
+      pos.z = (pos.z / dist) * maxR;
+    }
+
+    // Slide against AABB obstacles
+    for (const c of this.arenaColliders) {
+      const closestX = Math.max(c.minX, Math.min(pos.x, c.maxX));
+      const closestZ = Math.max(c.minZ, Math.min(pos.z, c.maxZ));
+      const dx = pos.x - closestX;
+      const dz = pos.z - closestZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < radius * radius) {
+        const d = Math.sqrt(distSq);
+        if (d > 0.0001) {
+          const push = radius - d;
+          pos.x += (dx / d) * push;
+          pos.z += (dz / d) * push;
+        } else {
+          pos.z += radius;
+        }
+      }
+    }
   }
 
   private tryFire(): void {
@@ -954,7 +1030,6 @@ export class LaserWarsEngine {
       return;
     }
     if (stats.energyPerShot > 0 && this.energy < stats.energyPerShot) {
-      // Auto-switch to Laser Gun? No, just notify with subtle click and slight cooldown
       soundEngine.playClick();
       this.fireCooldown = 0.25;
       return;
@@ -964,18 +1039,18 @@ export class LaserWarsEngine {
     this.energy = Math.max(0, this.energy - stats.energyPerShot);
     this.fireCooldown = 1 / stats.fireRate;
     this.shotsFired += 1;
-    this.muzzleFlashTimer = 0.065;
-    this.weaponRecoil = Math.min(0.22, this.weaponRecoil + stats.recoil * 1.8);
+    this.muzzleFlashTimer = 0.075;
+    this.weaponRecoil = Math.min(0.24, this.weaponRecoil + stats.recoil * 1.9);
     this.shakeIntensity = Math.max(this.shakeIntensity, stats.recoil * 1.4);
 
     if (this.currentWeaponView) {
-      this.currentWeaponView.flashMesh.visible = true;
-      this.currentWeaponView.flashMesh.rotation.z = Math.random() * Math.PI;
+      this.currentWeaponView.flashSprite.visible = true;
+      this.currentWeaponView.flashSprite.material.rotation = Math.random() * Math.PI * 2;
+      this.currentWeaponView.muzzleLight.intensity = 6.5;
     }
 
     soundEngine.playWeaponFire(this.weaponId);
 
-    // Muzzle world origin for laser beam visual
     const muzzleWorld = _vec3A;
     if (this.currentWeaponView) {
       muzzleWorld.copy(this.currentWeaponView.muzzleLocal);
@@ -984,12 +1059,17 @@ export class LaserWarsEngine {
       muzzleWorld.copy(this.camera.position);
     }
 
-    // Raycast from screen center
+    // Raycast against BOTH walls (real cover occlusion!) and live enemy hitboxes
     this.raycaster.setFromCamera(_centerNdc, this.camera);
+    const wallHits = !this.cameraActive
+      ? this.raycaster.intersectObjects(this.wallHitMeshes, true)
+      : [];
+    const maxHitDist = wallHits.length > 0 ? Math.min(stats.range, wallHits[0].distance) : stats.range;
+
     const liveHitMeshes: THREE.Object3D[] = [];
     const meshToEnemy = new Map<THREE.Object3D, ActiveEnemy>();
     for (const enemy of this.enemies) {
-      if (enemy.dead) continue;
+      if (enemy.dead || enemy.aiState === 'dying') continue;
       for (const m of enemy.bundle.hitMeshes) {
         liveHitMeshes.push(m);
         meshToEnemy.set(m, enemy);
@@ -997,13 +1077,12 @@ export class LaserWarsEngine {
     }
 
     const hits = this.raycaster.intersectObjects(liveHitMeshes, false);
+    const hitEnemyList: Array<{ enemy: ActiveEnemy; point: THREE.Vector3; isCrit: boolean }> = [];
 
-    // Forgiving proximity aim assist (makes mobile touch FPS feel great)
-    let hitEnemyList: Array<{ enemy: ActiveEnemy; point: THREE.Vector3; isCrit: boolean }> = [];
     if (hits.length > 0) {
       const seen = new Set<number>();
       for (const h of hits) {
-        if (h.distance > stats.range) continue;
+        if (h.distance > maxHitDist + 0.15) continue;
         const enemy = meshToEnemy.get(h.object);
         if (!enemy || seen.has(enemy.id)) continue;
         seen.add(enemy.id);
@@ -1014,22 +1093,21 @@ export class LaserWarsEngine {
         });
         if (!stats.piercing) break;
       }
-    } else {
-      // Soft cone assist for tiny fast drones/scouts
+    } else if (wallHits.length === 0) {
+      // Soft cone aim assist on fast drones/scouts only if no wall blocks sight
       const camDir = _vec3B;
       this.camera.getWorldDirection(camDir);
       let bestEnemy: ActiveEnemy | null = null;
       let bestAngle = 0.045;
       for (const enemy of this.enemies) {
-        if (enemy.dead) continue;
+        if (enemy.dead || enemy.aiState === 'dying') continue;
         const ePos = _vec3C.copy(enemy.bundle.group.position);
-        ePos.y += enemy.type === 'boss' ? 2.4 : enemy.type === 'drone' ? 0 : 1.3;
+        ePos.y += enemy.type === 'boss' ? 2.6 : enemy.type === 'drone' ? 0 : 1.35;
         const toE = ePos.sub(this.camera.position);
         const dist = toE.length();
         if (dist > stats.range) continue;
         toE.normalize();
-        const dot = Math.max(-1, Math.min(1, toE.dot(camDir)));
-        const angle = Math.acos(dot);
+        const angle = Math.acos(Math.max(-1, Math.min(1, toE.dot(camDir))));
         if (angle < bestAngle) {
           bestAngle = angle;
           bestEnemy = enemy;
@@ -1037,17 +1115,17 @@ export class LaserWarsEngine {
       }
       if (bestEnemy) {
         const pt = bestEnemy.bundle.group.position.clone();
-        pt.y += bestEnemy.type === 'boss' ? 2.4 : bestEnemy.type === 'drone' ? 0 : 1.3;
+        pt.y += bestEnemy.type === 'boss' ? 2.6 : bestEnemy.type === 'drone' ? 0 : 1.35;
         hitEnemyList.push({ enemy: bestEnemy, point: pt, isCrit: false });
       }
     }
 
-    // Trigger dodge reaction for near-misses
+    // Trigger dodge reaction for near misses
     if (hitEnemyList.length === 0) {
       const camDir = _vec3B;
       this.camera.getWorldDirection(camDir);
       for (const enemy of this.enemies) {
-        if (enemy.dead || enemy.type === 'boss' || enemy.dodgeCooldown > 0) continue;
+        if (enemy.dead || enemy.aiState === 'dying' || enemy.type === 'boss' || enemy.dodgeCooldown > 0) continue;
         const toE = _vec3C.copy(enemy.bundle.group.position).sub(this.camera.position).normalize();
         if (toE.dot(camDir) > 0.94) {
           this.triggerEnemyDodge(enemy);
@@ -1055,10 +1133,9 @@ export class LaserWarsEngine {
       }
     }
 
-    // Beam endpoint
     let beamEnd = this.camera.position
       .clone()
-      .add(this.camera.getWorldDirection(_vec3B).multiplyScalar(stats.range * 0.72));
+      .add(this.camera.getWorldDirection(_vec3B).multiplyScalar(maxHitDist));
 
     if (hitEnemyList.length > 0) {
       beamEnd = hitEnemyList[hitEnemyList.length - 1].point.clone();
@@ -1067,29 +1144,36 @@ export class LaserWarsEngine {
       for (const entry of hitEnemyList) {
         const dmg = entry.isCrit ? Math.round(stats.damage * 1.9) : stats.damage;
         this.damageEnemy(entry.enemy, dmg, entry.isCrit, false, true);
-        this.spawnBurst(entry.point, cfg.colorHex, entry.isCrit ? 12 : 7);
+        this.spawnBurst(entry.point, cfg.colorHex, entry.isCrit ? 14 : 8);
 
-        // Electric chain lightning
         if (stats.chainCount > 0) {
           this.triggerChainLightning(entry.enemy, entry.point, Math.round(stats.damage * 0.58), stats.chainCount, cfg.colorHex);
         }
-
-        // Plasma splash
         if (stats.splashRadius > 0) {
           this.spawnShockRing(entry.point, cfg.colorHex, stats.splashRadius * 1.25, 0.35);
           for (const other of this.enemies) {
-            if (other.dead || other.id === entry.enemy.id) continue;
+            if (other.dead || other.aiState === 'dying' || other.id === entry.enemy.id) continue;
             if (other.bundle.group.position.distanceTo(entry.point) <= stats.splashRadius) {
               this.damageEnemy(other, Math.round(stats.damage * 0.55), false, true, false);
             }
           }
         }
       }
+    } else if (wallHits.length > 0) {
+      beamEnd = wallHits[0].point.clone();
+      // Sparks ricocheting off concrete/metal cover!
+      this.spawnBurst(beamEnd, 0xffe4b5, 6);
     }
 
-    const beamRadius =
-      this.weaponId === 'plasma' ? 0.095 : this.weaponId === 'sniper' ? 0.065 : this.weaponId === 'electric' ? 0.045 : 0.032;
-    this.spawnBeam(muzzleWorld.clone(), beamEnd, cfg.colorHex, beamRadius, this.weaponId === 'sniper' ? 0.22 : 0.1);
+    const boltRadius =
+      this.weaponId === 'plasma' ? 0.11 : this.weaponId === 'sniper' ? 0.068 : this.weaponId === 'electric' ? 0.05 : 0.04;
+    this.spawnMovingBolt(
+      muzzleWorld.clone(),
+      beamEnd,
+      cfg.colorHex,
+      boltRadius,
+      this.weaponId === 'sniper' ? 0.19 : 0.11,
+    );
 
     if (this.mode === 'multiplayer') {
       this.callbacks.onMpFire?.(this.weaponId, [
@@ -1112,7 +1196,7 @@ export class LaserWarsEngine {
     colorHex: number,
   ): void {
     const candidates = this.enemies
-      .filter((e) => !e.dead && e.id !== originEnemy.id)
+      .filter((e) => !e.dead && e.aiState !== 'dying' && e.id !== originEnemy.id)
       .sort(
         (a, b) =>
           a.bundle.group.position.distanceTo(originPoint) -
@@ -1124,7 +1208,7 @@ export class LaserWarsEngine {
     for (const target of candidates) {
       if (target.bundle.group.position.distanceTo(prev) > 12) continue;
       const tPos = target.bundle.group.position.clone();
-      tPos.y += target.type === 'drone' ? 0 : 1.3;
+      tPos.y += target.type === 'drone' ? 0 : 1.35;
       this.spawnLightningArc(prev, tPos, colorHex);
       target.slowRemaining = 1.6;
       this.damageEnemy(target, chainDamage, false, true, false);
@@ -1133,10 +1217,11 @@ export class LaserWarsEngine {
   }
 
   private triggerEnemyDodge(enemy: ActiveEnemy): void {
-    enemy.dodgeCooldown = enemy.type === 'scout' ? 2.1 : 3.2;
-    const right = new THREE.Vector3(Math.cos(enemy.angle), 0, Math.sin(enemy.angle));
+    enemy.dodgeCooldown = enemy.type === 'scout' ? 1.8 : 2.8;
+    const toPlayer = _vec3A.copy(this.playerPos).sub(enemy.bundle.group.position);
+    const right = new THREE.Vector3(-toPlayer.z, 0, toPlayer.x).normalize();
     const dir = Math.random() > 0.5 ? 1 : -1;
-    enemy.dodgeVel.copy(right).multiplyScalar(dir * (enemy.type === 'scout' ? 9.5 : 6.5));
+    enemy.dodgeVel.copy(right).multiplyScalar(dir * (enemy.type === 'scout' ? 11 : 7.5));
   }
 
   private damageEnemy(
@@ -1146,18 +1231,18 @@ export class LaserWarsEngine {
     isSplashOrEmp: boolean,
     updateMarker: boolean,
   ): void {
-    if (enemy.dead) return;
+    if (enemy.dead || enemy.aiState === 'dying') return;
 
-    // Boss shield absorbs 60% damage while active
     const finalDmg = enemy.shieldRemaining > 0 ? Math.max(4, Math.round(amount * 0.4)) : amount;
     enemy.hitFlashRemaining = 0.085;
+    enemy.staggerRemaining = enemy.type === 'boss' ? 0.09 : 0.22;
 
     if (this.mode === 'multiplayer') {
       this.callbacks.onMpHit?.(enemy.id, finalDmg, isCrit);
       const pan = this.computePan(enemy.bundle.group.position);
       if (!isSplashOrEmp) soundEngine.playHit(isCrit, pan);
       if (isCrit) this.crits += 1;
-      const screen = this.projectToScreen(enemy.bundle.group.position, enemy.type === 'boss' ? 3.2 : 1.7);
+      const screen = this.projectToScreen(enemy.bundle.group.position, enemy.type === 'boss' ? 3.2 : 1.8);
       if (screen) {
         this.popups.push({
           id: this.nextPopupId++,
@@ -1178,7 +1263,6 @@ export class LaserWarsEngine {
 
     enemy.hp -= finalDmg;
 
-    // Trigger boss shield phase once at 50% HP
     if (enemy.type === 'boss' && !enemy.shieldTriggered && enemy.hp > 0 && enemy.hp <= enemy.maxHp * 0.5) {
       enemy.shieldTriggered = true;
       enemy.shieldRemaining = 5.0;
@@ -1186,17 +1270,11 @@ export class LaserWarsEngine {
       this.triggerWaveBanner('تفعيل درع الزعيم — استمر بالإطلاق!');
     }
 
-    // Stereo pan relative to camera
     const pan = this.computePan(enemy.bundle.group.position);
-    if (!isSplashOrEmp) {
-      soundEngine.playHit(isCrit, pan);
-    }
+    if (!isSplashOrEmp) soundEngine.playHit(isCrit, pan);
+    if (isCrit) this.crits += 1;
 
-    if (isCrit) {
-      this.crits += 1;
-    }
-
-    const screen = this.projectToScreen(enemy.bundle.group.position, enemy.type === 'boss' ? 3.2 : 1.7);
+    const screen = this.projectToScreen(enemy.bundle.group.position, enemy.type === 'boss' ? 3.2 : 1.8);
     if (screen) {
       this.popups.push({
         id: this.nextPopupId++,
@@ -1224,32 +1302,30 @@ export class LaserWarsEngine {
 
   private killEnemy(enemy: ActiveEnemy, pan: number): void {
     enemy.dead = true;
+    enemy.aiState = 'dying';
+    enemy.deathTimer = enemy.type === 'boss' ? 1.4 : 0.78;
+    enemy.bundle.hpBarHolder.visible = false;
+
     const cfg = ENEMY_CONFIG[enemy.type];
     const isBoss = enemy.type === 'boss';
-
     this.kills += 1;
     if (isBoss) this.bossKills += 1;
-
     this.combo += 1;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
     this.comboTimer = 4.2;
 
     const mult = 1 + Math.min(2.5, (this.combo - 1) * 0.15);
     this.score += Math.round(cfg.score * mult);
-    this.energy = Math.min(this.maxEnergy, this.energy + (isBoss ? 40 : 10));
+    this.energy = Math.min(this.maxEnergy, this.energy + (isBoss ? 40 : 12));
 
-    // Tactile hitstop & shake
     this.hitstopTimer = isBoss ? 0.08 : 0.032;
-    this.shakeIntensity = Math.max(this.shakeIntensity, isBoss ? 0.5 : 0.14);
+    this.shakeIntensity = Math.max(this.shakeIntensity, isBoss ? 0.55 : 0.16);
 
     const pos = enemy.bundle.group.position.clone();
-    pos.y += isBoss ? 2.2 : enemy.type === 'drone' ? 0 : 1.1;
+    pos.y += isBoss ? 2.4 : enemy.type === 'drone' ? 0 : 1.15;
     this.spawnBurst(pos, isBoss ? 0xff2e54 : 0x00d4ff, isBoss ? 36 : 18);
     this.spawnShockRing(pos, 0xff2e54, isBoss ? 8 : 3.2, isBoss ? 0.65 : 0.35);
     soundEngine.playExplosion(isBoss, pan);
-
-    this.scene.remove(enemy.bundle.group);
-    this.enemies = this.enemies.filter((e) => e.id !== enemy.id);
   }
 
   private computePan(worldPos: THREE.Vector3): number {
@@ -1263,27 +1339,26 @@ export class LaserWarsEngine {
     v.y += yOffset;
     v.project(this.camera);
     if (v.z > 1) return null;
-    return {
-      x: ((v.x + 1) / 2) * 100,
-      y: ((-v.y + 1) / 2) * 100,
-    };
+    return { x: ((v.x + 1) / 2) * 100, y: ((-v.y + 1) / 2) * 100 };
   }
 
-  private spawnBeam(start: THREE.Vector3, end: THREE.Vector3, colorHex: number, radius: number, life: number): void {
-    const dist = start.distanceTo(end);
-    const geo = new THREE.CylinderGeometry(radius * 0.6, radius, dist, 6);
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.95,
-    });
+  private spawnMovingBolt(
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    colorHex: number,
+    radius: number,
+    duration: number,
+  ): void {
+    const segLen = Math.min(3.8, start.distanceTo(end));
+    const geo = new THREE.CylinderGeometry(radius * 0.45, radius, segLen, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.98 });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.copy(start).lerp(end, 0.5);
     const dir = end.clone().sub(start).normalize();
     _quatA.setFromUnitVectors(_up, dir);
     mesh.quaternion.copy(_quatA);
+    mesh.position.copy(start);
     this.scene.add(mesh);
-    this.beams.push({ mesh, life, maxLife: life });
+    this.bolts.push({ mesh, start, end, progress: 0, duration });
   }
 
   private spawnLightningArc(start: THREE.Vector3, end: THREE.Vector3, colorHex: number): void {
@@ -1293,9 +1368,9 @@ export class LaserWarsEngine {
       const t = i / segs;
       const p = start.clone().lerp(end, t);
       if (i > 0 && i < segs) {
-        p.x += (Math.random() - 0.5) * 0.7;
-        p.y += (Math.random() - 0.5) * 0.7;
-        p.z += (Math.random() - 0.5) * 0.7;
+        p.x += (Math.random() - 0.5) * 0.75;
+        p.y += (Math.random() - 0.5) * 0.75;
+        p.z += (Math.random() - 0.5) * 0.75;
       }
       points.push(p);
     }
@@ -1315,18 +1390,18 @@ export class LaserWarsEngine {
       });
       const mesh = new THREE.Mesh(this.particleGeo, mat);
       mesh.position.copy(origin);
-      const speed = 2.5 + Math.random() * 8.5;
+      const speed = 2.8 + Math.random() * 9.5;
       const vel = new THREE.Vector3(
         (Math.random() - 0.5) * 2,
-        Math.random() * 1.4,
+        Math.random() * 1.45,
         (Math.random() - 0.5) * 2,
       )
         .normalize()
         .multiplyScalar(speed);
-      const scale = 0.65 + Math.random() * 1.1;
+      const scale = 0.6 + Math.random() * 1.15;
       mesh.scale.setScalar(scale);
       this.scene.add(mesh);
-      this.particles.push({ mesh, vel, life: 0.42 + Math.random() * 0.25, maxLife: 0.65, scale });
+      this.particles.push({ mesh, vel, life: 0.4 + Math.random() * 0.25, maxLife: 0.65, scale });
     }
   }
 
@@ -1350,9 +1425,9 @@ export class LaserWarsEngine {
     const origin = _vec3A;
     enemy.bundle.muzzlePoint.getWorldPosition(origin);
     const target = this.camera.position.clone();
-    target.y -= 0.15;
+    target.y -= 0.14;
     const dir = target.sub(origin).normalize();
-    const speed = enemy.type === 'boss' ? 17 : 13.5;
+    const speed = enemy.type === 'boss' ? 18 : 14;
 
     const mesh = new THREE.Mesh(this.boltGeo, this.boltMat);
     mesh.position.copy(origin);
@@ -1417,12 +1492,12 @@ export class LaserWarsEngine {
   private clearCombatEntities(): void {
     for (const e of this.enemies) this.scene.remove(e.bundle.group);
     this.enemies = [];
-    for (const b of this.beams) {
+    for (const b of this.bolts) {
       this.scene.remove(b.mesh);
       b.mesh.geometry.dispose();
       (b.mesh.material as THREE.Material).dispose();
     }
-    this.beams = [];
+    this.bolts = [];
     for (const a of this.arcs) {
       this.scene.remove(a.line);
       a.line.geometry.dispose();
@@ -1482,21 +1557,48 @@ export class LaserWarsEngine {
     if (this.showcaseActive) {
       this.updateShowcase(now / 1000, dt);
     } else if (this.phase === 'playing') {
-      if (this.hitstopTimer > 0) {
-        this.hitstopTimer -= dt;
-      } else {
-        this.updatePlaying(dt, now / 1000);
-      }
+      if (this.hitstopTimer > 0) this.hitstopTimer -= dt;
+      else this.updatePlaying(dt, now / 1000);
     }
 
     this.renderer.render(this.scene, this.camera);
     this.scheduleNextFrame();
   }
 
+  private animateMechLimbs(bundle: EnemyMeshBundle, cycle: number, moveSpeed: number, time: number): void {
+    const swing = Math.min(1, moveSpeed * 0.35);
+    if (bundle.leftHip && bundle.rightHip && bundle.leftKnee && bundle.rightKnee) {
+      const lAngle = Math.sin(cycle) * 0.55 * swing;
+      const rAngle = -Math.sin(cycle) * 0.55 * swing;
+      bundle.leftHip.rotation.x = lAngle;
+      bundle.rightHip.rotation.x = rAngle;
+      bundle.leftKnee.rotation.x = Math.max(0, -Math.cos(cycle) * 0.55 * swing);
+      bundle.rightKnee.rotation.x = Math.max(0, Math.cos(cycle) * 0.55 * swing);
+    }
+    if (bundle.leftShoulder && bundle.rightShoulder) {
+      bundle.leftShoulder.rotation.x = -Math.sin(cycle) * 0.25 * swing;
+      bundle.rightShoulder.rotation.x = Math.sin(cycle) * 0.12 * swing;
+    }
+    if (bundle.rotaryBarrels && bundle.rotaryBarrels.length > 0) {
+      const spinSpeed = moveSpeed > 0.5 ? 6 : 12;
+      for (const r of bundle.rotaryBarrels) r.rotation.z += 0.016 * spinSpeed;
+    }
+    if (bundle.spinner) {
+      bundle.spinner.rotation.y += 0.14;
+    }
+    for (let i = 0; i < bundle.thrusterSprites.length; i++) {
+      const base = 0.42 + Math.sin(time * 24 + i) * 0.08;
+      bundle.thrusterSprites[i].scale.set(base, base * 1.15, 1);
+    }
+  }
+
   private updateShowcase(time: number, dt: number): void {
-    // Smooth dramatic camera orbit around the hovering robots on the title screen
-    this.camera.position.set(Math.sin(time * 0.22) * 2.2, 2.0 + Math.sin(time * 0.4) * 0.14, Math.cos(time * 0.22) * 0.9);
-    this.camera.lookAt(0, 1.45, -7.2);
+    this.camera.position.set(
+      Math.sin(time * 0.24) * 2.8,
+      2.1 + Math.sin(time * 0.45) * 0.14,
+      1.6 + Math.cos(time * 0.24) * 0.85,
+    );
+    this.camera.lookAt(0, 1.5, -6.8);
 
     const { scout, assault, drone } = this.showcaseGroup.userData as {
       scout?: EnemyMeshBundle;
@@ -1504,67 +1606,112 @@ export class LaserWarsEngine {
       drone?: EnemyMeshBundle;
     };
     if (scout) {
-      scout.group.position.y = Math.sin(time * 2.1) * 0.04;
-      scout.group.rotation.y = 0.45 + Math.sin(time * 0.7) * 0.15;
+      scout.group.rotation.y = 0.42 + Math.sin(time * 0.8) * 0.18;
+      this.animateMechLimbs(scout, time * 4.5, 1.5, time);
     }
     if (assault) {
-      assault.group.rotation.y = -0.1 + Math.sin(time * 0.45) * 0.12;
-      if (assault.leftArm) assault.leftArm.rotation.x = Math.sin(time * 1.2) * 0.08;
-      if (assault.rightArm) assault.rightArm.rotation.x = -Math.sin(time * 1.2) * 0.08;
+      assault.group.rotation.y = -0.08 + Math.sin(time * 0.45) * 0.14;
+      this.animateMechLimbs(assault, time * 2.2, 0.7, time);
     }
     if (drone) {
-      drone.group.position.y = 2.7 + Math.sin(time * 2.4) * 0.28;
-      if (drone.spinner) drone.spinner.rotation.y += dt * 4.5;
+      drone.group.position.y = 2.75 + Math.sin(time * 2.4) * 0.28;
+      if (drone.spinner) drone.spinner.rotation.y += dt * 7.5;
+      drone.spine.rotation.z = Math.sin(time * 1.4) * 0.1;
     }
+  }
+
+  private findBestCoverNode(enemyPos: THREE.Vector3): CoverNode | null {
+    if (this.coverNodes.length === 0) return null;
+    let best: CoverNode | null = null;
+    let bestScore = -Infinity;
+    for (const node of this.coverNodes) {
+      // Pick cover node on opposite side of barrier relative to player
+      const toPlayerX = this.playerPos.x - node.x;
+      const toPlayerZ = this.playerPos.z - node.z;
+      const dot = toPlayerX * node.normalX + toPlayerZ * node.normalZ;
+      const distPlayer = Math.hypot(toPlayerX, toPlayerZ);
+      const distEnemy = Math.hypot(enemyPos.x - node.x, enemyPos.z - node.z);
+      if (distPlayer < 5.5 || dot > 0) continue; // Ensure barrier sits between enemy and player
+      const score = -distEnemy + (distPlayer > 8 && distPlayer < 16 ? 5 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = node;
+      }
+    }
+    return best;
   }
 
   private updatePlaying(dt: number, time: number): void {
     this.elapsedTime += dt;
 
-    // Keyboard look support (Arrows or A/D)
-    const lookSpeed = 1.9 * this.sensitivity;
-    if (this.heldKeys.has('ArrowLeft') || this.heldKeys.has('KeyA')) this.targetYaw += lookSpeed * dt;
-    if (this.heldKeys.has('ArrowRight') || this.heldKeys.has('KeyD')) this.targetYaw -= lookSpeed * dt;
-    if (this.heldKeys.has('ArrowUp') || this.heldKeys.has('KeyW')) this.targetPitch += lookSpeed * 0.72 * dt;
-    if (this.heldKeys.has('ArrowDown') || this.heldKeys.has('KeyS')) this.targetPitch -= lookSpeed * 0.72 * dt;
+    // Arrow keys rotate camera smoothly; WASD moves player in 3D space!
+    const lookSpeed = 2.0 * this.sensitivity;
+    if (this.heldKeys.has('ArrowLeft')) this.targetYaw += lookSpeed * dt;
+    if (this.heldKeys.has('ArrowRight')) this.targetYaw -= lookSpeed * dt;
+    if (this.heldKeys.has('ArrowUp')) this.targetPitch += lookSpeed * 0.72 * dt;
+    if (this.heldKeys.has('ArrowDown')) this.targetPitch -= lookSpeed * 0.72 * dt;
 
     this.targetPitch = THREE.MathUtils.clamp(this.targetPitch, -0.78, 0.85);
     this.yaw = THREE.MathUtils.damp(this.yaw, this.targetYaw, 18, dt);
     this.pitch = THREE.MathUtils.damp(this.pitch, this.targetPitch, 18, dt);
 
-    // Camera shake
+    // True 3D FPS movement (WASD + virtual joystick + Dash)
+    if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    let ix = this.moveInput.x;
+    let iy = this.moveInput.y;
+    if (this.heldKeys.has('KeyD') || this.heldKeys.has('KeyC')) ix += 1;
+    if (this.heldKeys.has('KeyA') || this.heldKeys.has('KeyZ')) ix -= 1;
+    if (this.heldKeys.has('KeyW')) iy += 1;
+    if (this.heldKeys.has('KeyS')) iy -= 1;
+
+    let moveMag = Math.hypot(ix, iy);
+    if (moveMag > 1) {
+      ix /= moveMag;
+      iy /= moveMag;
+      moveMag = 1;
+    }
+
+    if (this.dashTimer > 0) {
+      this.dashTimer -= dt;
+      ix = this.dashDir.x;
+      iy = this.dashDir.y;
+      moveMag = 2.8;
+    }
+
+    const forwardX = -Math.sin(this.yaw);
+    const forwardZ = -Math.cos(this.yaw);
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+
+    const moveSpeed = 6.2;
+    this.playerPos.x += (rightX * ix + forwardX * iy) * moveSpeed * dt * (this.dashTimer > 0 ? 2.4 : 1);
+    this.playerPos.z += (rightZ * ix + forwardZ * iy) * moveSpeed * dt * (this.dashTimer > 0 ? 2.4 : 1);
+    if (!this.cameraActive) {
+      this.resolveCollisions(this.playerPos, 0.72);
+    }
+
+    if (moveMag > 0.1) this.walkBobPhase += dt * (this.dashTimer > 0 ? 18 : 10.5);
+
+    // Camera shake + subtle walk bob
     let shakeX = 0;
     let shakeY = 0;
     if (this.shakeIntensity > 0.002) {
-      shakeX = (Math.random() - 0.5) * this.shakeIntensity * 0.16;
-      shakeY = (Math.random() - 0.5) * this.shakeIntensity * 0.16;
+      shakeX = (Math.random() - 0.5) * this.shakeIntensity * 0.15;
+      shakeY = (Math.random() - 0.5) * this.shakeIntensity * 0.15;
       this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 12, dt);
     } else {
       this.shakeIntensity = 0;
     }
-    this.camera.rotation.set(this.pitch + shakeY, this.yaw + shakeX, 0);
-
-    // Lateral dodge strafing (phone touch buttons or Z/C keys)
-    const strafeKey = (this.heldKeys.has('KeyC') ? 1 : 0) - (this.heldKeys.has('KeyZ') ? 1 : 0);
-    const activeStrafe = this.strafeInput !== 0 ? this.strafeInput : strafeKey;
-    if (activeStrafe !== 0) {
-      this.strafeTarget = THREE.MathUtils.clamp(this.strafeTarget + activeStrafe * 4.5 * dt, -2.8, 2.8);
-    }
-    this.strafeOffset = THREE.MathUtils.damp(this.strafeOffset, this.strafeTarget, 10, dt);
-    const rightX = Math.cos(this.yaw);
-    const rightZ = -Math.sin(this.yaw);
-    this.camera.position.set(rightX * this.strafeOffset, 1.65, rightZ * this.strafeOffset);
+    const bobY = moveMag > 0.1 ? Math.sin(this.walkBobPhase) * 0.045 : 0;
+    this.camera.position.set(this.playerPos.x, 1.68 + bobY, this.playerPos.z);
+    this.camera.rotation.set(this.pitch + shakeY, this.yaw + shakeX, -ix * 0.02);
 
     // Energy & Shield regen
     this.energy = Math.min(this.maxEnergy, this.energy + dt * 9.5);
     if (this.empCooldown > 0) this.empCooldown = Math.max(0, this.empCooldown - dt);
-    if (this.shieldRegenDelay > 0) {
-      this.shieldRegenDelay -= dt;
-    } else if (this.shield < this.maxShield) {
-      this.shield = Math.min(this.maxShield, this.shield + dt * 8.5);
-    }
+    if (this.shieldRegenDelay > 0) this.shieldRegenDelay -= dt;
+    else if (this.shield < this.maxShield) this.shield = Math.min(this.maxShield, this.shield + dt * 8.5);
 
-    // Combo decay
     if (this.combo > 0) {
       this.comboTimer -= dt;
       if (this.comboTimer <= 0) {
@@ -1573,7 +1720,7 @@ export class LaserWarsEngine {
       }
     }
 
-    // Cooldowns & auto-fire
+    // Weapon cooldown / reload / auto-fire
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.isReloading) {
       this.reloadTimer -= dt;
@@ -1586,34 +1733,53 @@ export class LaserWarsEngine {
       this.tryFire();
     }
 
-    // Weapon animation (bob, recoil, reload tilt, muzzle flash)
-    this.weaponBobTime += dt;
-    this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 14, dt);
-    const reloadTilt = this.isReloading ? Math.sin(Math.min(1, this.reloadTimer) * Math.PI) * 0.55 : 0;
+    // Weapon animation + dynamic muzzle light decay + plasma coil rotation
+    this.weaponBobTime += dt * (moveMag > 0.1 ? 2.4 : 1);
+    this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 15, dt);
+    const reloadTilt = this.isReloading ? Math.sin(Math.min(1, this.reloadTimer) * Math.PI) * 0.58 : 0;
     this.weaponPivot.position.set(
-      0.32 + Math.sin(this.weaponBobTime * 1.4) * 0.008,
-      -0.28 + Math.cos(this.weaponBobTime * 2.8) * 0.007 - reloadTilt * 0.14,
+      0.32 + Math.sin(this.weaponBobTime * 2.2) * (moveMag > 0.1 ? 0.016 : 0.006),
+      -0.26 + Math.cos(this.weaponBobTime * 4.4) * (moveMag > 0.1 ? 0.014 : 0.005) - reloadTilt * 0.16,
       -0.44 + this.weaponRecoil * 0.25,
     );
-    this.weaponPivot.rotation.set(this.weaponRecoil * 0.85 - reloadTilt * 0.5, 0, reloadTilt * 0.25);
+    this.weaponPivot.rotation.set(this.weaponRecoil * 0.85 - reloadTilt * 0.55, 0, reloadTilt * 0.25);
+
+    if (this.currentWeaponView) {
+      if (this.currentWeaponView.coilPart) {
+        this.currentWeaponView.coilPart.rotation.z += dt * 3.8;
+      }
+      if (this.currentWeaponView.slidePart) {
+        this.currentWeaponView.slidePart.position.z = THREE.MathUtils.damp(
+          this.currentWeaponView.slidePart.position.z,
+          -0.34 + this.weaponRecoil * 0.28,
+          20,
+          dt,
+        );
+      }
+      this.currentWeaponView.muzzleLight.intensity = THREE.MathUtils.damp(
+        this.currentWeaponView.muzzleLight.intensity,
+        0,
+        28,
+        dt,
+      );
+    }
 
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer -= dt;
       if (this.muzzleFlashTimer <= 0 && this.currentWeaponView) {
-        this.currentWeaponView.flashMesh.visible = false;
+        this.currentWeaponView.flashSprite.visible = false;
       }
     }
 
-    // Wave spawning (single-player only; server drives multiplayer waves)
+    // Wave spawning (single-player)
     if (this.mode !== 'multiplayer') {
-      if (this.waveSpawnQueue.length > 0 && this.enemies.length < 7) {
+      if (this.waveSpawnQueue.length > 0 && this.enemies.filter((e) => !e.dead).length < 7) {
         this.spawnTimer -= dt;
         if (this.spawnTimer <= 0) {
-          const nextType = this.waveSpawnQueue.shift()!;
-          this.spawnEnemy(nextType);
-          this.spawnTimer = Math.max(0.55, 1.4 - this.wave * 0.06);
+          this.spawnEnemy(this.waveSpawnQueue.shift()!);
+          this.spawnTimer = Math.max(0.55, 1.35 - this.wave * 0.06);
         }
-      } else if (this.waveSpawnQueue.length === 0 && this.enemies.length === 0) {
+      } else if (this.waveSpawnQueue.length === 0 && this.enemies.every((e) => e.dead)) {
         if (this.waveDelayTimer <= 0) {
           if (this.mode !== 'survival' && this.wave >= this.totalWaves) {
             this.finishMatch(true);
@@ -1624,24 +1790,47 @@ export class LaserWarsEngine {
           this.hp = Math.min(this.maxHp, this.hp + 15);
         } else {
           this.waveDelayTimer -= dt;
-          if (this.waveDelayTimer <= 0) {
-            this.startWave(this.wave + 1);
-          }
+          if (this.waveDelayTimer <= 0) this.startWave(this.wave + 1);
         }
       }
     }
 
-    // Update enemies
-    for (const enemy of this.enemies) {
-      if (enemy.dead) continue;
+    // Update enemies with articulated animations, cover AI, hit stagger, & death collapse!
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const enemy = this.enemies[i];
+
+      // Death collapse animation
+      if (enemy.aiState === 'dying') {
+        enemy.deathTimer -= dt;
+        enemy.bundle.rigRoot.rotation.x = THREE.MathUtils.damp(enemy.bundle.rigRoot.rotation.x, -Math.PI / 2.2, 6, dt);
+        enemy.bundle.rigRoot.position.y = THREE.MathUtils.damp(enemy.bundle.rigRoot.position.y, -0.3, 6, dt);
+        if (Math.random() < dt * 10) {
+          this.spawnBurst(enemy.bundle.group.position.clone().add(new THREE.Vector3(0, 1, 0)), 0xff2e54, 3);
+        }
+        if (enemy.deathTimer <= 0) {
+          this.scene.remove(enemy.bundle.group);
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
       enemy.bobPhase += dt * (enemy.type === 'drone' ? 3.2 : 4.2);
 
+      // Hit flash
       if (enemy.hitFlashRemaining > 0) {
         enemy.hitFlashRemaining -= dt;
         for (const m of enemy.bundle.bodyMaterials) {
           m.emissive.setHex(enemy.hitFlashRemaining > 0 ? 0xffffff : 0x000000);
-          m.emissiveIntensity = enemy.hitFlashRemaining > 0 ? 0.65 : 0;
+          m.emissiveIntensity = enemy.hitFlashRemaining > 0 ? 0.72 : 0;
         }
+      }
+
+      // Hit stagger torso kick
+      if (enemy.staggerRemaining > 0) {
+        enemy.staggerRemaining -= dt;
+        enemy.bundle.spine.rotation.x = THREE.MathUtils.damp(enemy.bundle.spine.rotation.x, -0.28, 20, dt);
+      } else {
+        enemy.bundle.spine.rotation.x = THREE.MathUtils.damp(enemy.bundle.spine.rotation.x, 0, 10, dt);
       }
 
       if (enemy.shieldRemaining > 0) {
@@ -1657,70 +1846,129 @@ export class LaserWarsEngine {
 
       if (enemy.stunRemaining > 0) {
         enemy.stunRemaining -= dt;
-        enemy.bundle.group.rotation.z = Math.sin(time * 28) * 0.06;
+        enemy.bundle.rigRoot.rotation.z = Math.sin(time * 30) * 0.08;
         continue;
       } else {
-        enemy.bundle.group.rotation.z = 0;
+        enemy.bundle.rigRoot.rotation.z = 0;
       }
+
+      let moveSpeedNow = 0;
+      const pos = enemy.bundle.group.position;
 
       if (this.mode === 'multiplayer') {
-        const tx = Math.sin(enemy.angle) * enemy.radius;
-        const tz = -Math.cos(enemy.angle) * enemy.radius;
-        const ty =
-          typeof enemy.bundle.group.userData.serverY === 'number'
-            ? (enemy.bundle.group.userData.serverY as number)
-            : enemy.type === 'drone'
-              ? 2.45 + Math.sin(enemy.bobPhase) * 0.42
-              : 0;
-        enemy.bundle.group.position.x = THREE.MathUtils.damp(enemy.bundle.group.position.x, tx, 8, dt);
-        enemy.bundle.group.position.y = THREE.MathUtils.damp(enemy.bundle.group.position.y, ty, 8, dt);
-        enemy.bundle.group.position.z = THREE.MathUtils.damp(enemy.bundle.group.position.z, tz, 8, dt);
-        enemy.bundle.group.lookAt(0, enemy.bundle.group.position.y, 0);
+        const tx = (enemy.bundle.group.userData.serverX as number) ?? pos.x;
+        const ty = (enemy.bundle.group.userData.serverY as number) ?? pos.y;
+        const tz = (enemy.bundle.group.userData.serverZ as number) ?? pos.z;
+        const prevX = pos.x;
+        const prevZ = pos.z;
+        pos.x = THREE.MathUtils.damp(pos.x, tx, 8, dt);
+        pos.y = THREE.MathUtils.damp(pos.y, ty, 8, dt);
+        pos.z = THREE.MathUtils.damp(pos.z, tz, 8, dt);
+        moveSpeedNow = Math.hypot(pos.x - prevX, pos.z - prevZ) / Math.max(0.01, dt);
+        enemy.bundle.group.lookAt(this.playerPos.x, pos.y, this.playerPos.z);
       } else {
         const speedFactor = enemy.slowRemaining > 0 ? 0.45 : 1;
-        // Approach target radius & strafe around player
-        if (enemy.radius > enemy.targetRadius) {
-          enemy.radius -= enemy.speed * speedFactor * 0.72 * dt;
+        const effSpeed = enemy.speed * speedFactor;
+        enemy.stateTimer -= dt;
+
+        const toPx = this.playerPos.x - pos.x;
+        const toPz = this.playerPos.z - pos.z;
+        const distPlayer = Math.hypot(toPx, toPz);
+        const dirPx = distPlayer > 0.01 ? toPx / distPlayer : 0;
+        const dirPz = distPlayer > 0.01 ? toPz / distPlayer : -1;
+        const rightPx = -dirPz;
+        const rightPz = dirPx;
+
+        if (enemy.type === 'drone') {
+          // Aerial swoop strafing & altitude bob
+          const desired = 9.5;
+          const push = distPlayer > desired + 2 ? 0.65 : distPlayer < desired - 2 ? -0.55 : 0;
+          pos.x += (dirPx * push + rightPx * enemy.strafeDir * 0.85) * effSpeed * dt + enemy.dodgeVel.x * dt;
+          pos.z += (dirPz * push + rightPz * enemy.strafeDir * 0.85) * effSpeed * dt + enemy.dodgeVel.z * dt;
+          pos.y = 2.6 + Math.sin(enemy.bobPhase) * 0.45;
+          moveSpeedNow = effSpeed;
+          if (enemy.stateTimer <= 0) {
+            enemy.strafeDir *= -1;
+            enemy.stateTimer = 1.8 + Math.random() * 1.6;
+          }
+          enemy.bundle.spine.rotation.z = -enemy.strafeDir * 0.18;
+        } else {
+          // Grounded tactical AI state machine (seek real cover, hide, peek, flank!)
+          if (enemy.aiState === 'seek_cover') {
+            if (!enemy.targetCover) enemy.targetCover = this.findBestCoverNode(pos);
+            if (!enemy.targetCover || enemy.stateTimer <= 0) {
+              enemy.aiState = 'flank';
+              enemy.stateTimer = 2.5;
+            } else {
+              const cx = enemy.targetCover.x - pos.x;
+              const cz = enemy.targetCover.z - pos.z;
+              const cd = Math.hypot(cx, cz);
+              if (cd < 0.75) {
+                enemy.aiState = 'in_cover';
+                enemy.stateTimer = 1.35 + Math.random() * 0.9;
+              } else {
+                pos.x += (cx / cd) * effSpeed * dt;
+                pos.z += (cz / cd) * effSpeed * dt;
+                moveSpeedNow = effSpeed;
+              }
+            }
+          } else if (enemy.aiState === 'in_cover') {
+            enemy.crouchAmount = THREE.MathUtils.damp(enemy.crouchAmount, 0.35, 8, dt);
+            if (enemy.stateTimer <= 0) {
+              enemy.aiState = 'peek_shoot';
+              enemy.stateTimer = 1.9 + Math.random() * 0.8;
+              enemy.windupRemaining = enemy.windupTime;
+            }
+          } else if (enemy.aiState === 'peek_shoot') {
+            enemy.crouchAmount = THREE.MathUtils.damp(enemy.crouchAmount, 0, 10, dt);
+            if (enemy.stateTimer <= 0) {
+              enemy.aiState = Math.random() > 0.45 && this.coverNodes.length > 0 ? 'seek_cover' : 'flank';
+              enemy.targetCover = null;
+              enemy.stateTimer = 2.2 + Math.random() * 1.4;
+            }
+          } else {
+            // advance or flank
+            enemy.crouchAmount = THREE.MathUtils.damp(enemy.crouchAmount, 0, 10, dt);
+            const desiredDist = enemy.type === 'boss' ? 11.5 : enemy.type === 'assault' ? 10 : 7.5;
+            const fwd = distPlayer > desiredDist ? 0.78 : distPlayer < desiredDist - 2 ? -0.4 : 0;
+            pos.x += (dirPx * fwd + rightPx * enemy.strafeDir * 0.65) * effSpeed * dt + enemy.dodgeVel.x * dt;
+            pos.z += (dirPz * fwd + rightPz * enemy.strafeDir * 0.65) * effSpeed * dt + enemy.dodgeVel.z * dt;
+            moveSpeedNow = effSpeed * (Math.abs(fwd) + 0.6);
+            if (enemy.stateTimer <= 0) {
+              if (enemy.type === 'assault' && this.coverNodes.length > 0 && Math.random() > 0.4) {
+                enemy.aiState = 'seek_cover';
+                enemy.targetCover = null;
+              } else {
+                enemy.strafeDir *= -1;
+              }
+              enemy.stateTimer = 2.2 + Math.random() * 1.6;
+            }
+          }
+          enemy.bundle.rigRoot.position.y = -enemy.crouchAmount;
+          this.resolveCollisions(pos, enemy.type === 'boss' ? 1.35 : 0.7);
+          enemy.bundle.group.lookAt(this.playerPos.x, pos.y, this.playerPos.z);
         }
-        enemy.angle += enemy.strafeDir * ((enemy.speed * speedFactor * 0.45) / Math.max(4, enemy.radius)) * dt;
-        if (Math.random() < dt * 0.32) enemy.strafeDir *= -1;
 
-        const x = Math.sin(enemy.angle) * enemy.radius + enemy.dodgeVel.x * dt;
-        const z = -Math.cos(enemy.angle) * enemy.radius + enemy.dodgeVel.z * dt;
-        enemy.angle = Math.atan2(x, -z);
-        enemy.radius = Math.max(5.5, Math.min(24, Math.hypot(x, z)));
         enemy.dodgeVel.multiplyScalar(Math.exp(-8 * dt));
-
-        const y = enemy.type === 'drone' ? 2.45 + Math.sin(enemy.bobPhase) * 0.42 : 0;
-        enemy.bundle.group.position.set(x, y, z);
-        enemy.bundle.group.lookAt(0, y, 0);
       }
 
-      // Walk/spin limb animations
-      if (enemy.bundle.leftLeg && enemy.bundle.rightLeg) {
-        enemy.bundle.leftLeg.rotation.x = Math.sin(enemy.bobPhase * 1.4) * 0.35;
-        enemy.bundle.rightLeg.rotation.x = -Math.sin(enemy.bobPhase * 1.4) * 0.35;
-      }
-      if (enemy.bundle.spinner) {
-        enemy.bundle.spinner.rotation.y += dt * 6;
-      }
+      enemy.walkCycle += dt * Math.max(2.5, moveSpeedNow * 2.4);
+      this.animateMechLimbs(enemy.bundle, enemy.walkCycle, moveSpeedNow, time);
 
-      // HP bar always faces camera
-      enemy.bundle.hpBarBg.parent?.lookAt(this.camera.position);
-      const hpRatio = Math.max(0.01, enemy.hp / enemy.maxHp);
-      enemy.bundle.hpBarFill.scale.x = hpRatio;
+      enemy.bundle.hpBarHolder.lookAt(this.camera.position);
+      enemy.bundle.hpBarFill.scale.x = Math.max(0.01, enemy.hp / enemy.maxHp);
 
-      // Telegraph windup & attack
+      // Telegraph & shoot
       if (enemy.windupRemaining > 0) {
         enemy.windupRemaining -= dt;
-        const pulse = 0.8 + Math.sin(time * 28) * 1.2;
+        const pulse = 0.8 + Math.sin(time * 28) * 1.25;
         enemy.bundle.telegraphMaterial.emissiveIntensity = 1.6 + pulse;
         if (enemy.windupRemaining <= 0) {
-          enemy.bundle.telegraphMaterial.emissiveIntensity = 0.4;
+          enemy.bundle.telegraphMaterial.emissiveIntensity = 0.5;
           this.fireEnemyBolt(enemy);
           enemy.fireCooldown = enemy.fireInterval * (0.85 + Math.random() * 0.3);
         }
-      } else {
+      } else if (enemy.aiState !== 'in_cover') {
         enemy.fireCooldown -= dt;
         if (enemy.fireCooldown <= 0) {
           enemy.windupRemaining = enemy.windupTime;
@@ -1728,12 +1976,33 @@ export class LaserWarsEngine {
       }
     }
 
-    // Update enemy projectiles
+    // Update enemy projectiles (blocked by real cover walls!)
     for (let i = this.enemyBolts.length - 1; i >= 0; i--) {
       const bolt = this.enemyBolts[i];
       bolt.mesh.position.addScaledVector(bolt.vel, dt);
       bolt.life -= dt;
-      if (bolt.mesh.position.distanceTo(this.camera.position) < 0.85) {
+
+      let blockedByWall = false;
+      if (!this.cameraActive) {
+        for (const c of this.arenaColliders) {
+          if (
+            bolt.mesh.position.x >= c.minX &&
+            bolt.mesh.position.x <= c.maxX &&
+            bolt.mesh.position.z >= c.minZ &&
+            bolt.mesh.position.z <= c.maxZ &&
+            bolt.mesh.position.y <= c.height
+          ) {
+            blockedByWall = true;
+            this.spawnBurst(bolt.mesh.position, 0xff2e54, 4);
+            break;
+          }
+        }
+      }
+
+      if (blockedByWall) {
+        this.scene.remove(bolt.mesh);
+        this.enemyBolts.splice(i, 1);
+      } else if (bolt.mesh.position.distanceTo(this.camera.position) < 0.85) {
         this.damagePlayer(bolt.damage);
         this.scene.remove(bolt.mesh);
         this.enemyBolts.splice(i, 1);
@@ -1743,16 +2012,17 @@ export class LaserWarsEngine {
       }
     }
 
-    // Update beams
-    for (let i = this.beams.length - 1; i >= 0; i--) {
-      const b = this.beams[i];
-      b.life -= dt;
-      (b.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, b.life / b.maxLife);
-      if (b.life <= 0) {
+    // Update moving laser bolts
+    for (let i = this.bolts.length - 1; i >= 0; i--) {
+      const b = this.bolts[i];
+      b.progress += dt / b.duration;
+      if (b.progress >= 1) {
         this.scene.remove(b.mesh);
         b.mesh.geometry.dispose();
         (b.mesh.material as THREE.Material).dispose();
-        this.beams.splice(i, 1);
+        this.bolts.splice(i, 1);
+      } else {
+        b.mesh.position.lerpVectors(b.start, b.end, b.progress);
       }
     }
 
@@ -1773,10 +2043,10 @@ export class LaserWarsEngine {
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
-      p.vel.y -= 12 * dt;
+      p.vel.y -= 13 * dt;
       p.mesh.position.addScaledVector(p.vel, dt);
-      p.mesh.rotation.x += dt * 6;
-      p.mesh.rotation.y += dt * 4;
+      p.mesh.rotation.x += dt * 7;
+      p.mesh.rotation.y += dt * 5;
       const ratio = Math.max(0, p.life / p.maxLife);
       p.mesh.scale.setScalar(p.scale * ratio);
       (p.mesh.material as THREE.MeshBasicMaterial).opacity = ratio;
@@ -1802,15 +2072,14 @@ export class LaserWarsEngine {
       }
     }
 
-    // Update popups lifetime
     for (let i = this.popups.length - 1; i >= 0; i--) {
       this.popups[i].life -= dt;
       if (this.popups[i].life <= 0) this.popups.splice(i, 1);
     }
 
-    // Check reticle lock-on
+    // Reticle lock-on check
     this.raycaster.setFromCamera(_centerNdc, this.camera);
-    const meshes = this.enemies.flatMap((e) => e.bundle.hitMeshes);
+    const meshes = this.enemies.filter((e) => !e.dead).flatMap((e) => e.bundle.hitMeshes);
     const lockHits = this.raycaster.intersectObjects(meshes, false);
     if (lockHits.length > 0) {
       const hitObj = lockHits[0].object;
@@ -1822,7 +2091,6 @@ export class LaserWarsEngine {
       this.targetLockName = null;
     }
 
-    // Throttled HUD snapshot push (~20Hz so React stays ultra light)
     this.hudEmitTimer += dt;
     if (this.hudEmitTimer >= 0.05) {
       this.hudEmitTimer = 0;
@@ -1832,17 +2100,16 @@ export class LaserWarsEngine {
 
   private emitHud(): void {
     const stats = computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
-    const bossEnemy = this.enemies.find((e) => e.type === 'boss' && !e.dead);
+    const liveEnemies = this.enemies.filter((e) => !e.dead);
+    const bossEnemy = liveEnemies.find((e) => e.type === 'boss');
 
-    const radarBlips: RadarBlip[] = this.enemies.map((e) => {
+    const radarBlips: RadarBlip[] = liveEnemies.map((e) => {
       const local = _vec3C.copy(e.bundle.group.position);
       this.camera.worldToLocal(local);
-      const relAngle = Math.atan2(local.x, -local.z);
-      const distNorm = Math.min(1, Math.hypot(local.x, local.z) / 26);
       return {
         id: e.id,
-        angle: relAngle,
-        distNorm,
+        angle: Math.atan2(local.x, -local.z),
+        distNorm: Math.min(1, Math.hypot(local.x, local.z) / 26),
         type: e.type,
         charging: e.windupRemaining > 0,
       };
@@ -1861,13 +2128,11 @@ export class LaserWarsEngine {
       ammo: this.ammo,
       maxAmmo: stats.magSize,
       isReloading: this.isReloading,
-      reloadProgress: this.isReloading
-        ? 1 - Math.max(0, this.reloadTimer / stats.reloadTime)
-        : 1,
+      reloadProgress: this.isReloading ? 1 - Math.max(0, this.reloadTimer / stats.reloadTime) : 1,
       score: this.score,
       wave: this.wave,
       totalWaves: this.totalWaves,
-      enemiesRemaining: this.enemies.length + this.waveSpawnQueue.length,
+      enemiesRemaining: liveEnemies.length + this.waveSpawnQueue.length,
       combo: this.combo,
       comboTimer: this.combo > 0 ? Math.max(0, this.comboTimer / 4.2) : 0,
       kills: this.kills,
@@ -1909,7 +2174,6 @@ export class LaserWarsEngine {
     });
   }
 
-  // Event listeners
   private onResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
@@ -1925,6 +2189,8 @@ export class LaserWarsEngine {
     if (e.code === 'Space') {
       e.preventDefault();
       this.setFiring(true);
+    } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      this.triggerDash();
     } else if (e.code === 'KeyR') {
       this.triggerReload();
     } else if (e.code === 'KeyE' || e.code === 'KeyQ') {
@@ -1947,6 +2213,7 @@ export class LaserWarsEngine {
 
   private onBlur = (): void => {
     this.heldKeys.clear();
+    this.moveInput.set(0, 0);
     this.isFiringHeld = false;
     this.isDragging = false;
   };
@@ -1965,7 +2232,7 @@ export class LaserWarsEngine {
 
   private onPointerMove = (e: PointerEvent): void => {
     if (this.phase !== 'playing') return;
-    const scale = 0.0042 * this.sensitivity;
+    const scale = 0.0044 * this.sensitivity;
     if (this.pointerLocked) {
       this.targetYaw -= e.movementX * scale * 0.72;
       this.targetPitch -= e.movementY * scale * 0.72;
@@ -1976,15 +2243,14 @@ export class LaserWarsEngine {
       const dy = e.clientY - this.lastDragY;
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
-      this.targetYaw -= dx * scale * 1.1;
-      this.targetPitch -= dy * scale * 1.1;
+      this.targetYaw -= dx * scale * 1.15;
+      this.targetPitch -= dy * scale * 1.15;
     } else if (e.pointerType === 'mouse') {
-      // Smooth slight mouse-follow feel even without pointer lock
       const rect = this.renderer.domElement.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
-      this.targetYaw = THREE.MathUtils.damp(this.targetYaw, -nx * 1.15 * this.sensitivity, 12, 0.05);
-      this.targetPitch = THREE.MathUtils.damp(this.targetPitch, -ny * 0.45 * this.sensitivity, 12, 0.05);
+      this.targetYaw = THREE.MathUtils.damp(this.targetYaw, -nx * 1.35 * this.sensitivity, 12, 0.05);
+      this.targetPitch = THREE.MathUtils.damp(this.targetPitch, -ny * 0.52 * this.sensitivity, 12, 0.05);
     }
   };
 
@@ -1993,9 +2259,7 @@ export class LaserWarsEngine {
       this.isDragging = false;
       this.dragPointerId = null;
     }
-    if (e.pointerType === 'mouse') {
-      this.setFiring(false);
-    }
+    if (e.pointerType === 'mouse') this.setFiring(false);
   };
 
   private onPointerLockChange = (): void => {
@@ -2016,7 +2280,11 @@ export class LaserWarsEngine {
     if (dAlpha < -180) dAlpha += 360;
     const dBeta = e.beta - this.gyroBaseBeta;
     this.targetYaw = THREE.MathUtils.degToRad(dAlpha) * 1.05 * this.sensitivity;
-    this.targetPitch = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(dBeta) * 0.9 * this.sensitivity, -0.78, 0.85);
+    this.targetPitch = THREE.MathUtils.clamp(
+      THREE.MathUtils.degToRad(dBeta) * 0.9 * this.sensitivity,
+      -0.78,
+      0.85,
+    );
   };
 
   private onContextLost = (e: Event): void => {
@@ -2056,7 +2324,7 @@ export class LaserWarsEngine {
     canvas.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.clearCombatEntities();
-    this.floorTexture?.dispose();
+    this.floorPbr?.dispose();
     this.envTexture?.dispose();
     this.particleGeo.dispose();
     this.boltGeo.dispose();

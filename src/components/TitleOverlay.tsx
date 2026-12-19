@@ -183,6 +183,10 @@ export function TitleOverlay({
             السلاح النشط: {selectedWeapon.nameAr}
           </span>
           <span aria-hidden="true">·</span>
+          <span>WASD حركة</span>
+          <span aria-hidden="true">·</span>
+          <span>Shift اندفاع</span>
+          <span aria-hidden="true">·</span>
           <span>السحب / الماوس للتصويب</span>
           <span aria-hidden="true">·</span>
           <span>Space إطلاق</span>
