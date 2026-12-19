@@ -1,0 +1,178 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", "Cairo", sans-serif;
+  --font-body: "Cairo", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-electric: #00d4ff;
+  --color-laser-red: #ff2e54;
+  --color-plasma: #a855f7;
+  --color-volt: #facc15;
+  --color-obsidian: #050912;
+  --color-panel: rgba(8, 15, 29, 0.88);
+  --color-panel-solid: #0a1222;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #050912;
+    font-family: var(--font-body);
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-panel {
+  background-color: rgba(7, 13, 25, 0.82);
+  border: 1px solid rgba(0, 212, 255, 0.24);
+}
+
+.hud-panel-red {
+  background-color: rgba(24, 7, 14, 0.84);
+  border: 1px solid rgba(255, 46, 84, 0.35);
+}
+
+.chamfer-card {
+  clip-path: polygon(
+    0 12px,
+    12px 0,
+    100% 0,
+    100% calc(100% - 12px),
+    calc(100% - 12px) 100%,
+    0 100%
+  );
+}
+
+.chamfer-btn {
+  clip-path: polygon(
+    0 8px,
+    8px 0,
+    100% 0,
+    100% calc(100% - 8px),
+    calc(100% - 8px) 100%,
+    0 100%
+  );
+}
+
+@keyframes floatPop {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.85);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -72%) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -140%) scale(0.92);
+  }
+}
+
+.animate-float-pop {
+  animation: floatPop 0.72s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes hitMarkerFade {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.85);
+  }
+}
+
+.animate-hit-marker {
+  animation: hitMarkerFade 0.19s ease-out forwards;
+}
+
+@keyframes damageFlash {
+  0% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-damage-flash {
+  animation: damageFlash 0.35s ease-out forwards;
+}
+
+@keyframes empWave {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.2);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.8);
+  }
+}
+
+.animate-emp-wave {
+  animation: empWave 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes waveBannerIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.96);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+
+.animate-wave-banner {
+  animation: waveBannerIn 2.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-pop,
+  .animate-hit-marker,
+  .animate-damage-flash,
+  .animate-emp-wave,
+  .animate-wave-banner {
+    animation-duration: 0.05s;
+  }
+}
+
+/* Subtle custom scrollbars for shop / campaign panels */
+.sci-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.sci-scroll::-webkit-scrollbar-track {
+  background: rgba(5, 9, 18, 0.5);
+}
+.sci-scroll::-webkit-scrollbar-thumb {
+  background: rgba(0, 212, 255, 0.35);
+}

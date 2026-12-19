@@ -1,0 +1,6 @@
+{
+  "name": "Laser Wars AR",
+  "description": "لعبة تصويب بالليزر ثلاثية الأبعاد بالواقع المعزز عبر كاميرا المتصفح أو ساحات قتال افتراضية، مع موجات أعداء ذكية وأربعة أسلحة ومتجر تطويرات.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
