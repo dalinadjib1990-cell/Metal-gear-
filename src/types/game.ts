@@ -151,6 +151,26 @@ export interface RadarBlip {
 
 export type ArTrackingMode = 'none' | 'camera_gyro' | 'webxr';
 
+export interface ArDiagnostics {
+  cameraStreamActive: boolean;
+  cameraTrackLabel: string;
+  virtualBgHidden: boolean;
+  shadowCatcherVisible: boolean;
+  webxrSupported: boolean;
+  webxrDepthApiPresent: boolean;
+  depthOcclusionActive: boolean;
+  arTrackingMode: ArTrackingMode;
+  arSurfaceFound: boolean;
+  arSurfacePlaced: boolean;
+  gyroAvailable: boolean;
+  gyroActive: boolean;
+  strictMeshRaycastInAr: boolean;
+  enemiesLive: number;
+  lastRayHitType: 'none' | 'mesh_hit' | 'mesh_crit' | 'miss';
+  lastRayHitDist: number | null;
+  persistentAnchorsSupported: boolean;
+}
+
 export interface HudSnapshot {
   hp: number;
   maxHp: number;

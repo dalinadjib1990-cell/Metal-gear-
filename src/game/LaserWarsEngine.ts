@@ -12,6 +12,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { MpRoomState } from '../net/multiplayerClient';
 import {
   ArenaId,
+  ArDiagnostics,
   ArTrackingMode,
   EnemyType,
   FloatingPopup,
@@ -293,6 +294,8 @@ export class LaserWarsEngine {
   private isAiming = false;
   private lastAimNdc = new THREE.Vector2(0, 0);
   private customRayActive = false;
+  private lastRayHitType: 'none' | 'mesh_hit' | 'mesh_crit' | 'miss' = 'none';
+  private lastRayHitDist: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -660,6 +663,35 @@ export class LaserWarsEngine {
     this.customRayActive = true;
     this.tryFire();
     this.customRayActive = false;
+  }
+
+  public getArDiagnostics(): ArDiagnostics {
+    const stream = this.cameraStream;
+    const videoTrack = stream?.getVideoTracks()[0];
+    const cameraStreamActive = Boolean(videoTrack && videoTrack.readyState === 'live');
+    const virtualBgHidden =
+      this.scene.background === null &&
+      !this.floorMesh.visible &&
+      (!this.arenaGroup || !this.arenaGroup.visible);
+    return {
+      cameraStreamActive,
+      cameraTrackLabel: videoTrack?.label || 'none',
+      virtualBgHidden,
+      shadowCatcherVisible: this.shadowCatcherMesh.visible,
+      webxrSupported: this.webxrSupported,
+      webxrDepthApiPresent: typeof window !== 'undefined' && 'XRDepthInformation' in window,
+      depthOcclusionActive: false, // Not implemented in WebGL pass-through; requires Unity AROcclusionManager or active depth shader
+      arTrackingMode: this.arTrackingMode,
+      arSurfaceFound: this.arSurfaceFound,
+      arSurfacePlaced: this.arSurfacePlaced,
+      gyroAvailable: typeof DeviceOrientationEvent !== 'undefined',
+      gyroActive: this.gyroActive,
+      strictMeshRaycastInAr: true,
+      enemiesLive: this.enemies.filter((e) => !e.dead && e.aiState !== 'dying').length,
+      lastRayHitType: this.lastRayHitType,
+      lastRayHitDist: this.lastRayHitDist,
+      persistentAnchorsSupported: false, // Requires native ARCore Cloud Anchors / persistent anchors
+    };
   }
 
   public async setCameraEnabled(enabled: boolean): Promise<boolean> {
@@ -1250,10 +1282,12 @@ export class LaserWarsEngine {
       muzzleWorld.copy(this.camera.position);
     }
 
-    // Raycast against BOTH walls (real cover occlusion in virtual mode) and live enemy hitboxes
+    // Raycast against BOTH walls (real cover occlusion in virtual mode) and live enemy 3D meshes
+    const inAr = this.cameraActive || this.arTrackingMode === 'webxr';
+    const activeCam = this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera;
     const aimNdc = this.customRayActive ? this.lastAimNdc : _centerNdc;
-    this.raycaster.setFromCamera(aimNdc, this.camera);
-    const wallHits = !this.cameraActive
+    this.raycaster.setFromCamera(aimNdc, activeCam);
+    const wallHits = !inAr
       ? this.raycaster.intersectObjects(this.wallHitMeshes, true)
       : [];
     const maxHitDist = wallHits.length > 0 ? Math.min(stats.range, wallHits[0].distance) : stats.range;
@@ -1285,17 +1319,25 @@ export class LaserWarsEngine {
         });
         if (!stats.piercing) break;
       }
-    } else if (wallHits.length === 0) {
-      // Soft cone aim assist on fast drones/scouts only if no wall blocks sight
+      if (hitEnemyList.length > 0) {
+        this.lastRayHitType = hitEnemyList[0].isCrit ? 'mesh_crit' : 'mesh_hit';
+        this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
+      } else {
+        this.lastRayHitType = 'miss';
+        this.lastRayHitDist = null;
+      }
+    } else if (!inAr && wallHits.length === 0) {
+      // Soft cone aim assist ONLY in non-AR virtual desktop mode; AR uses 100% strict 3D mesh collision!
       const camDir = _vec3B;
-      this.camera.getWorldDirection(camDir);
+      activeCam.getWorldDirection(camDir);
       let bestEnemy: ActiveEnemy | null = null;
       let bestAngle = 0.045;
       for (const enemy of this.enemies) {
         if (enemy.dead || enemy.aiState === 'dying') continue;
-        const ePos = _vec3C.copy(enemy.bundle.group.position);
+        const ePos = _vec3C;
+        enemy.bundle.group.getWorldPosition(ePos);
         ePos.y += enemy.type === 'boss' ? 2.6 : enemy.type === 'drone' ? 0 : 1.35;
-        const toE = ePos.sub(this.camera.position);
+        const toE = ePos.sub(activeCam.position);
         const dist = toE.length();
         if (dist > stats.range) continue;
         toE.normalize();
@@ -1306,19 +1348,29 @@ export class LaserWarsEngine {
         }
       }
       if (bestEnemy) {
-        const pt = bestEnemy.bundle.group.position.clone();
+        const pt = bestEnemy.bundle.group.getWorldPosition(new THREE.Vector3());
         pt.y += bestEnemy.type === 'boss' ? 2.6 : bestEnemy.type === 'drone' ? 0 : 1.35;
         hitEnemyList.push({ enemy: bestEnemy, point: pt, isCrit: false });
+        this.lastRayHitType = 'mesh_hit';
+        this.lastRayHitDist = Number(activeCam.position.distanceTo(pt).toFixed(2));
+      } else {
+        this.lastRayHitType = 'miss';
+        this.lastRayHitDist = null;
       }
+    } else {
+      this.lastRayHitType = 'miss';
+      this.lastRayHitDist = null;
     }
 
-    // Trigger dodge reaction for near misses
+    // Trigger dodge reaction for near misses (world-space accurate for WebXR anchors)
     if (hitEnemyList.length === 0) {
       const camDir = _vec3B;
-      this.camera.getWorldDirection(camDir);
+      activeCam.getWorldDirection(camDir);
       for (const enemy of this.enemies) {
         if (enemy.dead || enemy.aiState === 'dying' || enemy.type === 'boss' || enemy.dodgeCooldown > 0) continue;
-        const toE = _vec3C.copy(enemy.bundle.group.position).sub(this.camera.position).normalize();
+        const toE = _vec3C;
+        enemy.bundle.group.getWorldPosition(toE);
+        toE.sub(activeCam.position).normalize();
         if (toE.dot(camDir) > 0.94) {
           this.triggerEnemyDodge(enemy);
         }
@@ -2318,8 +2370,9 @@ export class LaserWarsEngine {
       if (this.popups[i].life <= 0) this.popups.splice(i, 1);
     }
 
-    // Reticle lock-on check
-    this.raycaster.setFromCamera(_centerNdc, this.camera);
+    // Reticle lock-on check (uses real WebXR camera pose when presenting)
+    const lockCam = this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera;
+    this.raycaster.setFromCamera(_centerNdc, lockCam);
     const meshes = this.enemies.filter((e) => !e.dead).flatMap((e) => e.bundle.hitMeshes);
     const lockHits = this.raycaster.intersectObjects(meshes, false);
     if (lockHits.length > 0) {

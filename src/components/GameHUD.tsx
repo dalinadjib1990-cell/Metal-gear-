@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Camera, CameraOff, Compass, Crosshair, Focus, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
+import { Camera, CameraOff, ClipboardCheck, Compass, Crosshair, Focus, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
 import { WEAPON_ORDER, WEAPONS } from '../data/gameData';
 import { MpPlayerInfo } from '../net/multiplayerClient';
 import { HudSnapshot, WeaponId } from '../types/game';
@@ -23,6 +23,7 @@ interface GameHUDProps {
   onPlaceArAnchor: () => void;
   onMoveInput: (x: number, y: number) => void;
   onDash: () => void;
+  onOpenDiagnostics: () => void;
   mpPlayers?: MpPlayerInfo[];
   mpRoomCode?: string | null;
 }
@@ -45,6 +46,7 @@ export function GameHUD({
   onPlaceArAnchor,
   onMoveInput,
   onDash,
+  onOpenDiagnostics,
   mpPlayers,
   mpRoomCode,
 }: GameHUDProps) {
@@ -262,6 +264,14 @@ export function GameHUD({
         {/* Top-Left (RTL end): Mini Tactical Radar + Quick Utility Controls */}
         <div className="flex items-start gap-2">
           <div className="pointer-events-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenDiagnostics}
+              title="فحص اختبارات الواقع المعزز (TEST 1–7)"
+              className="hud-panel p-2 text-amber-300 hover:border-amber-400 transition-colors cursor-pointer"
+            >
+              <ClipboardCheck className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={onToggleCamera}

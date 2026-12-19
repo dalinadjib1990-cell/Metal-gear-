@@ -21,6 +21,7 @@ import { MpRoomState, MultiplayerClient } from './net/multiplayerClient';
 import {
   AppScreen,
   ArenaId,
+  ArDiagnostics,
   GameMode,
   HudSnapshot,
   MatchResult,
@@ -91,6 +92,7 @@ export default function App() {
   const [showCampaign, setShowCampaign] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
   const [showMigration, setShowMigration] = useState(false);
+  const [arDiagnostics, setArDiagnostics] = useState<ArDiagnostics | null>(null);
   const [mpStatus, setMpStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   const [mpRoom, setMpRoom] = useState<MpRoomState | null>(null);
   const [mpPlayerId, setMpPlayerId] = useState<string | null>(null);
@@ -576,6 +578,7 @@ export default function App() {
           }}
           onOpenMigrationReport={() => {
             soundEngine.playClick();
+            setArDiagnostics(engineRef.current?.getArDiagnostics() ?? null);
             setShowMigration(true);
           }}
           onToggleCamera={() => void handleToggleCamera()}
@@ -606,6 +609,11 @@ export default function App() {
           onPlaceArAnchor={() => engineRef.current?.placeArArenaAtReticle()}
           onMoveInput={(x, y) => engineRef.current?.setMoveInput(x, y)}
           onDash={() => engineRef.current?.triggerDash()}
+          onOpenDiagnostics={() => {
+            soundEngine.playClick();
+            setArDiagnostics(engineRef.current?.getArDiagnostics() ?? null);
+            setShowMigration(true);
+          }}
           mpPlayers={lastMatch.mode === 'multiplayer' ? mpRoom?.players : undefined}
           mpRoomCode={lastMatch.mode === 'multiplayer' ? mpRoom?.code : null}
         />
@@ -689,11 +697,11 @@ export default function App() {
           onStartMatch={() => mpClientRef.current?.startMatch()}
         />
       )}
-      {/* Unity AR Foundation / ARCore Technical Migration Report Modal */}
+      {/* Unity AR Foundation / ARCore Verification & Migration Report Modal */}
       {showMigration && (
         <MigrationPlanModal
-          webxrSupported={hud.webxrSupported}
-          cameraActive={hud.cameraActive}
+          diagnostics={arDiagnostics}
+          onRefreshDiagnostics={() => setArDiagnostics(engineRef.current?.getArDiagnostics() ?? null)}
           onClose={() => setShowMigration(false)}
         />
       )}
