@@ -42,109 +42,167 @@ class SoundEngine {
     }
   }
 
+  private softClipCurve: Float32Array | null = null;
+
+  private getSoftClipCurve(): Float32Array {
+    if (this.softClipCurve) return this.softClipCurve;
+    const n = 512;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * 2 - 1;
+      curve[i] = Math.tanh(x * 2.2) / Math.tanh(2.2);
+    }
+    this.softClipCurve = curve;
+    return curve;
+  }
+
+  /** One burst of filtered noise with a fast exponential decay (random slice of the noise buffer). */
+  private noiseBurst(
+    dest: AudioNode,
+    start: number,
+    dur: number,
+    gainPeak: number,
+    filterType: BiquadFilterType,
+    freqStart: number,
+    freqEnd: number,
+    q = 0.7,
+  ): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(freqStart, start);
+    if (freqEnd !== freqStart) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), start + dur);
+    }
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(gainPeak, start + 0.0015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+    const maxOffset = Math.max(0, this.noiseBuffer.duration - dur - 0.05);
+    src.start(start, Math.random() * maxOffset, dur + 0.02);
+  }
+
+  /** Low "chest punch" of a real gunshot: a very fast downward sine sweep. */
+  private boom(dest: AudioNode, start: number, f0: number, f1: number, dur: number, gainPeak: number): void {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(f0, start);
+    osc.frequency.exponentialRampToValueAtTime(f1, start + dur);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(gainPeak, start + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.start(start);
+    osc.stop(start + dur + 0.02);
+  }
+
+  /**
+   * Realistic synthesized gunshot:
+   *  crack (supersonic snap) + body (powder blast) + boom (low punch) + room tail with echoes.
+   */
+  private gunshot(p: {
+    level: number;
+    crackHp: number;
+    crackGain: number;
+    crackDur: number;
+    bodyStart: number;
+    bodyEnd: number;
+    bodyDur: number;
+    bodyGain: number;
+    boomF0: number;
+    boomF1: number;
+    boomDur: number;
+    boomGain: number;
+    tailFreq: number;
+    tailDur: number;
+    tailGain: number;
+    echoes?: Array<{ t: number; g: number }>;
+  }): void {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const master = ctx.createGain();
+    master.gain.value = p.level;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.getSoftClipCurve() as never;
+    master.connect(shaper);
+    this.connectOutput(shaper);
+
+    // Slight random variation so repeated shots do not sound like a copy-paste sample
+    const v = 0.92 + Math.random() * 0.16;
+
+    this.noiseBurst(master, now, p.crackDur, p.crackGain, 'highpass', p.crackHp * v, p.crackHp * v * 0.7, 0.5);
+    this.noiseBurst(master, now, p.bodyDur, p.bodyGain, 'lowpass', p.bodyStart * v, p.bodyEnd, 0.8);
+    this.boom(master, now, p.boomF0 * v, p.boomF1, p.boomDur, p.boomGain);
+    this.noiseBurst(master, now + 0.004, p.tailDur, p.tailGain, 'bandpass', p.tailFreq, p.tailFreq * 0.45, 0.6);
+
+    for (const e of p.echoes ?? []) {
+      this.noiseBurst(master, now + e.t, p.tailDur * 0.55, e.g, 'lowpass', 1800, 350, 0.7);
+    }
+  }
+
   public playWeaponFire(weapon: WeaponId): void {
     if (this.muted) return;
     this.unlock();
     if (!this.ctx) return;
-    const now = this.ctx.currentTime;
 
     if (weapon === 'laser') {
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(1180, now);
-      osc.frequency.exponentialRampToValueAtTime(220, now + 0.11);
-      gain.gain.setValueAtTime(0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(2600, now);
-      osc.connect(filter);
-      filter.connect(gain);
-      this.connectOutput(gain);
-      osc.start(now);
-      osc.stop(now + 0.13);
+      // 9mm pistol: sharp crack, short body, quick room tail
+      this.gunshot({
+        level: 0.62,
+        crackHp: 2400, crackGain: 0.95, crackDur: 0.035,
+        bodyStart: 5600, bodyEnd: 700, bodyDur: 0.1, bodyGain: 0.75,
+        boomF0: 190, boomF1: 62, boomDur: 0.1, boomGain: 0.6,
+        tailFreq: 1300, tailDur: 0.3, tailGain: 0.22,
+        echoes: [{ t: 0.1, g: 0.07 }],
+      });
       return;
     }
 
     if (weapon === 'plasma') {
-      const osc = this.ctx.createOscillator();
-      const sub = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      sub.type = 'sine';
-      osc.frequency.setValueAtTime(340, now);
-      osc.frequency.exponentialRampToValueAtTime(75, now + 0.24);
-      sub.frequency.setValueAtTime(140, now);
-      sub.frequency.exponentialRampToValueAtTime(42, now + 0.28);
-      gain.gain.setValueAtTime(0.26, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-      osc.connect(gain);
-      sub.connect(gain);
-      this.connectOutput(gain);
-      osc.start(now);
-      sub.start(now);
-      osc.stop(now + 0.3);
-      sub.stop(now + 0.3);
+      // Grenade launcher: deep thump, tube "pop", long boom
+      this.gunshot({
+        level: 0.7,
+        crackHp: 900, crackGain: 0.4, crackDur: 0.06,
+        bodyStart: 2600, bodyEnd: 220, bodyDur: 0.32, bodyGain: 0.85,
+        boomF0: 120, boomF1: 30, boomDur: 0.4, boomGain: 1.0,
+        tailFreq: 700, tailDur: 0.7, tailGain: 0.3,
+        echoes: [{ t: 0.16, g: 0.12 }, { t: 0.34, g: 0.06 }],
+      });
       return;
     }
 
     if (weapon === 'electric') {
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(640, now);
-      osc.frequency.setValueAtTime(980, now + 0.03);
-      osc.frequency.exponentialRampToValueAtTime(280, now + 0.12);
-      gain.gain.setValueAtTime(0.11, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      osc.connect(gain);
-      this.connectOutput(gain);
-      osc.start(now);
-      osc.stop(now + 0.14);
-
-      if (this.noiseBuffer) {
-        const noise = this.ctx.createBufferSource();
-        noise.buffer = this.noiseBuffer;
-        const bp = this.ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(3200, now);
-        const ng = this.ctx.createGain();
-        ng.gain.setValueAtTime(0.08, now);
-        ng.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-        noise.connect(bp);
-        bp.connect(ng);
-        this.connectOutput(ng);
-        noise.start(now);
-        noise.stop(now + 0.09);
-      }
+      // Compact SMG: tight, fast, light tail (fires several times per second)
+      this.gunshot({
+        level: 0.55,
+        crackHp: 2800, crackGain: 0.85, crackDur: 0.028,
+        bodyStart: 6500, bodyEnd: 900, bodyDur: 0.07, bodyGain: 0.65,
+        boomF0: 220, boomF1: 85, boomDur: 0.07, boomGain: 0.42,
+        tailFreq: 1500, tailDur: 0.18, tailGain: 0.15,
+      });
       return;
     }
 
-    // Sniper Laser: punchy rail crack
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(1600, now);
-    osc.frequency.exponentialRampToValueAtTime(65, now + 0.32);
-    gain.gain.setValueAtTime(0.24, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
-    osc.connect(gain);
-    this.connectOutput(gain);
-    osc.start(now);
-    osc.stop(now + 0.36);
-
-    if (this.noiseBuffer) {
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = this.noiseBuffer;
-      const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.18, now);
-      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      noise.connect(ng);
-      this.connectOutput(ng);
-      noise.start(now);
-      noise.stop(now + 0.18);
-    }
+    // Sniper rifle: huge crack, heavy body, long echoing tail
+    this.gunshot({
+      level: 0.78,
+      crackHp: 1500, crackGain: 1.0, crackDur: 0.07,
+      bodyStart: 4600, bodyEnd: 280, bodyDur: 0.28, bodyGain: 0.95,
+      boomF0: 150, boomF1: 36, boomDur: 0.34, boomGain: 0.95,
+      tailFreq: 800, tailDur: 0.95, tailGain: 0.36,
+      echoes: [{ t: 0.18, g: 0.16 }, { t: 0.42, g: 0.1 }, { t: 0.72, g: 0.05 }],
+    });
   }
 
   public playHit(isCrit: boolean, pan = 0): void {
@@ -201,23 +259,21 @@ class SoundEngine {
   public playReload(): void {
     if (this.muted) return;
     this.unlock();
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    const freqs = [320, 480, 740];
-    freqs.forEach((f, idx) => {
-      if (!this.ctx) return;
-      const t = now + idx * 0.09;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(f, t);
-      gain.gain.setValueAtTime(0.09, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
-      osc.connect(gain);
-      this.connectOutput(gain);
-      osc.start(t);
-      osc.stop(t + 0.08);
-    });
+    if (!this.ctx || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.value = 0.5;
+    this.connectOutput(out);
+
+    // mag release click, mag insert clack, slide / bolt rack (two-part metallic scrape)
+    this.noiseBurst(out, now, 0.035, 0.6, 'bandpass', 2600, 2000, 3);
+    this.boom(out, now + 0.01, 260, 150, 0.05, 0.2);
+    this.noiseBurst(out, now + 0.42, 0.05, 0.8, 'bandpass', 1500, 900, 2);
+    this.boom(out, now + 0.42, 200, 90, 0.07, 0.35);
+    this.noiseBurst(out, now + 0.78, 0.09, 0.45, 'highpass', 3000, 1800, 1);
+    this.noiseBurst(out, now + 0.88, 0.05, 0.7, 'bandpass', 2200, 1400, 3);
+    this.boom(out, now + 0.88, 240, 120, 0.05, 0.25);
   }
 
   public playEmp(): void {

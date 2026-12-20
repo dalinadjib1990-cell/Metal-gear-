@@ -31,7 +31,7 @@ export function MultiplayerModal({
   onSetArena,
   onStartMatch,
 }: MultiplayerModalProps) {
-  const [playerName, setPlayerName] = useState('قائد ليزر');
+  const [playerName, setPlayerName] = useState('قناص');
   const [joinCode, setJoinCode] = useState('');
   const [selectedArena, setSelectedArena] = useState<ArenaId>(defaultArena);
   const [copied, setCopied] = useState(false);
