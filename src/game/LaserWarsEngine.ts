@@ -11,20 +11,21 @@ import {
 } from '../data/gameData';
 import { computeRealisticStats, getRealisticWeapon } from '../data/realisticWeapons';
 import { soundEngine } from '../audio/soundEngine';
-import { MpRoomState } from '../net/multiplayerClient';
 import {
   ArenaId,
   ArDiagnostics,
   ArTrackingMode,
   ComputedWeaponStats,
+  ConnectionStatus,
   EnemyType,
   FloatingPopup,
   GameMode,
   HudSnapshot,
   LoadoutMode,
+  OnlinePlayerState,
+  OnlineRoomState,
   RadarBlip,
   TeamId,
-  TeamRoomState,
   WeaponId,
   WeaponUpgradeState,
 } from '../types/game';
@@ -36,8 +37,8 @@ import {
   EnemyMeshBundle,
   WeaponViewBundle,
 } from './models';
-import { disposeWeaponLoader, loadFpsWeaponBundle } from './weaponLoader';
-import { disposeRealisticWeaponLoader, loadRealisticFpsBundle } from './realisticWeaponLoader';
+import { disposeWeaponLoader, loadFpsWeaponBundle, loadShopWeaponModel } from './weaponLoader';
+import { disposeRealisticWeaponLoader, loadRealisticFpsBundle, loadRealisticShopModel } from './realisticWeaponLoader';
 import { createArenaFloorPbr, FloorPbrSet } from './textures';
 
 type EnemyAiState = 'advance' | 'seek_cover' | 'in_cover' | 'peek_shoot' | 'flank' | 'dying';
@@ -109,6 +110,32 @@ interface EnemyBolt {
   life: number;
 }
 
+interface RemoteAvatar {
+  id: string;
+  bundle: EnemyMeshBundle;
+  nameSprite: THREE.Sprite;
+  nameText: string;
+  team: TeamId;
+  color: string;
+  loadout: LoadoutMode;
+  weaponId: WeaponId;
+  realisticWeaponId: string;
+  mountedWeaponKey: string;
+  mountedWeaponObj: THREE.Object3D | null;
+  targetPos: THREE.Vector3;
+  targetYaw: number;
+  targetPitch: number;
+  moveSpeed: number;
+  alive: boolean;
+  connected: boolean;
+  hp: number;
+  maxHp: number;
+  walkCycle: number;
+  hitFlashRemaining: number;
+  deathTimer: number;
+  stunUntil: number;
+}
+
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onMatchEnd: (summary: {
@@ -126,12 +153,16 @@ export interface EngineCallbacks {
     maxCombo: number;
   }) => void;
   onCameraError: (message: string) => void;
-  onMpFire?: (weaponId: WeaponId, end: [number, number, number]) => void;
-  onMpHit?: (enemyId: number, damage: number, isCrit: boolean) => void;
-  onMpEmp?: () => void;
-  onMpHurt?: (hp: number) => void;
-  onTeamPose?: (x: number, z: number, yaw: number, weaponId: WeaponId) => void;
-  onTeamHit?: (victimId: string, damage: number) => void;
+  onPvpPose?: (x: number, z: number, yaw: number, pitch: number, moveSpeed: number) => void;
+  onPvpShot?: (payload: {
+    loadout: LoadoutMode;
+    weaponId: string;
+    targetPlayerId?: string | null;
+    isCrit?: boolean;
+    pelletsHit?: number;
+    end: [number, number, number];
+  }) => void;
+  onPvpEmp?: () => void;
 }
 
 export interface StartMatchOptions {
@@ -200,12 +231,12 @@ export class LaserWarsEngine {
   private showcaseGroup = new THREE.Group();
   private showcaseActive = true;
 
-  // Match state
+  // Match state (ONLINE MULTIPLAYER ONLY — zero bots)
   private phase: 'title' | 'playing' | 'paused' | 'ended' = 'title';
-  private mode: GameMode = 'campaign';
+  private mode: GameMode = 'tdm';
   private arenaId: ArenaId = 'room';
   private stageId = 1;
-  private totalWaves = 3;
+  private totalWaves = 1;
   private wave = 1;
   private enemyMult = 1;
   private speedBoost = 1;
@@ -303,10 +334,17 @@ export class LaserWarsEngine {
   private _frustum = new THREE.Frustum();
   private _projScreenMatrix = new THREE.Matrix4();
 
-  // Firebase Team vs Team PvP state
-  private teamRoom: TeamRoomState | null = null;
-  private teamPlayerId: string | null = null;
-  private teamPlayerMeshes = new Map<string, { bundle: EnemyMeshBundle; team: TeamId; targetPos: THREE.Vector3; targetYaw: number; alive: boolean; name: string }>();
+  // Authoritative Online PvP Multiplayer state (real human players only)
+  private onlineRoom: OnlineRoomState | null = null;
+  private myPlayerId: string | null = null;
+  private myAlive = true;
+  private myDeaths = 0;
+  private myTeam: TeamId = 'blue';
+  private onlinePlayers = new Map<string, RemoteAvatar>();
+  private poseSendTimer = 0;
+  private pingMs: number | null = null;
+  private connectionStatus: ConnectionStatus = 'connecting';
+  private onlinePlayersCount = 0;
 
   // Stats & feedback
   private score = 0;
@@ -748,7 +786,7 @@ export class LaserWarsEngine {
       gyroAvailable: typeof DeviceOrientationEvent !== 'undefined',
       gyroActive: this.gyroActive,
       strictMeshRaycastInAr: true,
-      enemiesLive: this.enemies.filter((e) => !e.dead && e.aiState !== 'dying').length,
+      enemiesLive: Array.from(this.onlinePlayers.values()).filter((p) => p.alive).length,
       lastRayHitType: this.lastRayHitType,
       lastRayHitDist: this.lastRayHitDist,
       persistentAnchorsSupported: false, // Requires native ARCore Cloud Anchors / persistent anchors
@@ -985,197 +1023,375 @@ export class LaserWarsEngine {
     this.equipActiveWeaponVisual();
     const startStats = this.getActiveWeaponStats();
     this.ammo = startStats.magSize;
+    this.myAlive = true;
+    this.myDeaths = 0;
     this.phase = 'playing';
-    if (opts.mode === 'campaign' || opts.mode === 'survival' || opts.mode === 'daily') {
-      this.startWave(1);
-    } else if (opts.mode === 'team_pvp') {
-      this.triggerWaveBanner('معركة الفرق المباشرة — Firebase PvP');
+    if (opts.mode === 'tdm') {
+      this.triggerWaveBanner('فريق ضد فريق (TDM) — لاعبون حقيقيون فقط');
+    } else if (opts.mode === 'ffa') {
+      this.triggerWaveBanner('الكل ضد الكل (FFA) — لاعبون حقيقيون فقط');
     } else {
-      this.triggerWaveBanner('معركة جماعية — الموجة 1');
+      this.triggerWaveBanner('ساحة القتال المباشرة أونلاين');
     }
     this.emitHud();
   }
 
-  public syncTeamRoom(room: TeamRoomState | null, myPlayerId: string | null): void {
-    this.teamRoom = room;
-    this.teamPlayerId = myPlayerId;
-    if (!room || this.mode !== 'team_pvp') return;
-
-    const incoming = new Set(Object.keys(room.players));
-    for (const [pid, avatar] of this.teamPlayerMeshes.entries()) {
-      if (!incoming.has(pid) || pid === myPlayerId) {
-        this.worldGroup.remove(avatar.bundle.group);
-        this.teamPlayerMeshes.delete(pid);
-      }
+  public setConnectionInfo(
+    status: ConnectionStatus,
+    pingMs: number | null,
+    onlineCount: number,
+  ): void {
+    this.connectionStatus = status;
+    this.pingMs = pingMs;
+    this.onlinePlayersCount = onlineCount;
+    if (this.phase === 'title' || this.phase === 'paused') {
+      this.emitHud();
     }
+  }
 
-    const me = myPlayerId ? room.players[myPlayerId] : null;
+  private createNameplateSprite(name: string, colorHex: string): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'rgba(5, 9, 18, 0.72)';
+      ctx.fillRect(16, 12, 224, 40);
+      ctx.strokeStyle = colorHex;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(16, 12, 224, 40);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 26px "Cairo", "Chakra Petch", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(name.slice(0, 14), 128, 33);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.4, 0.35, 1);
+    sprite.position.set(0, 2.38, 0);
+    return sprite;
+  }
+
+  private mountRemoteWeapon(avatar: RemoteAvatar, loadout: LoadoutMode, weaponId: WeaponId, realisticId: string): void {
+    const key = loadout === 'realistic' ? `r:${realisticId}` : `s:${weaponId}`;
+    if (avatar.mountedWeaponKey === key) return;
+    avatar.mountedWeaponKey = key;
+
+    const rightElbow = avatar.bundle.rightElbow;
+    if (!rightElbow) return;
+
+    // Hide the built-in placeholder rifle mesh while keeping muzzlePoint visible
+    rightElbow.children.forEach((child) => {
+      if (child instanceof THREE.Group && child !== avatar.mountedWeaponObj) {
+        child.visible = false;
+      }
+    });
+    avatar.bundle.muzzlePoint.position.set(0, 0.04, 0.72);
+    rightElbow.add(avatar.bundle.muzzlePoint);
+
+    const applyLoaded = (group: THREE.Group, targetLen: number) => {
+      if (avatar.mountedWeaponKey !== key || this.isDisposed) return;
+      if (avatar.mountedWeaponObj) {
+        rightElbow.remove(avatar.mountedWeaponObj);
+        avatar.mountedWeaponObj = null;
+      }
+      // shop weapon models orient horizontally along +X; rotate -PI/2 so barrel points down +Z (soldier forward)
+      const holder = new THREE.Group();
+      group.rotation.y = -Math.PI / 2;
+      const box = new THREE.Box3().setFromObject(group);
+      const size = box.getSize(new THREE.Vector3());
+      const longest = Math.max(size.x, size.y, size.z, 0.001);
+      const scale = targetLen / longest;
+      group.scale.multiplyScalar(scale);
+      holder.add(group);
+      holder.position.set(-0.08, 0.05, 0.34);
+      rightElbow.add(holder);
+      avatar.mountedWeaponObj = holder;
+    };
+
+    if (loadout === 'realistic') {
+      loadRealisticShopModel(this.renderer, realisticId)
+        .then(({ group }) => applyLoaded(group, 0.78))
+        .catch(() => {});
+    } else {
+      loadShopWeaponModel(this.renderer, weaponId)
+        .then(({ group }) => applyLoaded(group, 0.8))
+        .catch(() => {});
+    }
+  }
+
+  private applyAvatarTint(avatar: RemoteAvatar, p: OnlinePlayerState, isTdm: boolean): void {
+    const tintStr = isTdm ? (p.team === 'blue' ? '#00B4FF' : '#FF2E54') : p.color;
+    const tintHex = new THREE.Color(tintStr).getHex();
+    for (const m of avatar.bundle.bodyMaterials) {
+      m.color.setHex(tintHex);
+      m.emissive.setHex(tintHex);
+      m.emissiveIntensity = 0.24;
+    }
+    avatar.bundle.telegraphMaterial.color.setHex(tintHex);
+    avatar.bundle.telegraphMaterial.emissive.setHex(tintHex);
+    avatar.bundle.hitMeshes.forEach((hm) => {
+      hm.userData.onlinePlayerId = p.id;
+      hm.userData.onlineTeam = p.team;
+    });
+    if (avatar.nameText !== p.name || avatar.color !== tintStr) {
+      avatar.bundle.group.remove(avatar.nameSprite);
+      (avatar.nameSprite.material as THREE.SpriteMaterial).map?.dispose();
+      (avatar.nameSprite.material as THREE.SpriteMaterial).dispose();
+      avatar.nameSprite = this.createNameplateSprite(p.name, tintStr);
+      avatar.bundle.group.add(avatar.nameSprite);
+      avatar.nameText = p.name;
+      avatar.color = tintStr;
+    }
+  }
+
+  public syncOnlineRoom(room: OnlineRoomState | null, myPlayerId: string | null): void {
+    this.onlineRoom = room;
+    this.myPlayerId = myPlayerId;
+    if (!room) return;
+
+    const isTdm = room.matchMode === 'tdm';
+    const me = myPlayerId ? room.players.find((p) => p.id === myPlayerId) : null;
     if (me) {
       this.hp = me.hp;
+      this.maxHp = me.maxHp || 100;
       this.kills = me.kills;
-      this.score = me.kills * 100;
-      if (!me.alive && me.respawnAt > 0 && Date.now() >= me.respawnAt) {
-        // Trigger respawn notification handled by App
+      this.myDeaths = me.deaths;
+      this.score = me.score;
+      this.myTeam = me.team;
+      this.myAlive = me.alive;
+    }
+
+    const incomingIds = new Set(room.players.map((p) => p.id));
+    for (const [pid, avatar] of this.onlinePlayers.entries()) {
+      if (!incomingIds.has(pid) || pid === myPlayerId) {
+        this.worldGroup.remove(avatar.bundle.group);
+        (avatar.nameSprite.material as THREE.SpriteMaterial).map?.dispose();
+        (avatar.nameSprite.material as THREE.SpriteMaterial).dispose();
+        this.onlinePlayers.delete(pid);
       }
     }
 
-    for (const p of Object.values(room.players)) {
+    for (const p of room.players) {
       if (p.id === myPlayerId) continue;
-      let avatar = this.teamPlayerMeshes.get(p.id);
+      let avatar = this.onlinePlayers.get(p.id);
+      const tintStr = isTdm ? (p.team === 'blue' ? '#00B4FF' : '#FF2E54') : p.color;
       if (!avatar) {
         const bundle = createEnemyModel('assault');
-        // Tint team armor distinctly (Electric Blue vs Crimson Red)
-        const tint = p.team === 'blue' ? 0x00b4ff : 0xff2e54;
-        for (const m of bundle.bodyMaterials) {
-          m.color.setHex(tint);
-          m.emissive.setHex(tint);
-          m.emissiveIntensity = 0.22;
-        }
-        bundle.telegraphMaterial.color.setHex(tint);
-        bundle.telegraphMaterial.emissive.setHex(tint);
-        bundle.hitMeshes.forEach((hm) => {
-          hm.userData.teamPlayerId = p.id;
-          hm.userData.teamId = p.team;
-        });
+        const nameSprite = this.createNameplateSprite(p.name, tintStr);
+        bundle.group.add(nameSprite);
+        bundle.hpBarHolder.position.y = 2.08;
         bundle.group.position.set(p.x, p.y, p.z);
         this.worldGroup.add(bundle.group);
         avatar = {
+          id: p.id,
           bundle,
+          nameSprite,
+          nameText: p.name,
           team: p.team,
+          color: tintStr,
+          loadout: p.loadout,
+          weaponId: p.weaponId,
+          realisticWeaponId: p.realisticWeaponId,
+          mountedWeaponKey: '',
+          mountedWeaponObj: null,
           targetPos: new THREE.Vector3(p.x, p.y, p.z),
           targetYaw: p.yaw,
+          targetPitch: p.pitch,
+          moveSpeed: p.moveSpeed,
           alive: p.alive,
-          name: p.name,
+          connected: p.connected,
+          hp: p.hp,
+          maxHp: p.maxHp || 100,
+          walkCycle: Math.random() * Math.PI * 2,
+          hitFlashRemaining: 0,
+          deathTimer: 0,
+          stunUntil: p.stunUntil,
         };
-        this.teamPlayerMeshes.set(p.id, avatar);
+        this.onlinePlayers.set(p.id, avatar);
+        this.applyAvatarTint(avatar, p, isTdm);
+        this.mountRemoteWeapon(avatar, p.loadout, p.weaponId, p.realisticWeaponId);
       } else {
+        const wasAlive = avatar.alive;
         avatar.targetPos.set(p.x, p.y, p.z);
         avatar.targetYaw = p.yaw;
+        avatar.targetPitch = p.pitch;
+        avatar.moveSpeed = p.moveSpeed;
         avatar.alive = p.alive;
+        avatar.connected = p.connected;
+        avatar.hp = p.hp;
+        avatar.maxHp = p.maxHp || 100;
         avatar.team = p.team;
-        avatar.bundle.group.visible = p.alive;
+        avatar.loadout = p.loadout;
+        avatar.weaponId = p.weaponId;
+        avatar.realisticWeaponId = p.realisticWeaponId;
+        avatar.stunUntil = p.stunUntil;
+        if (wasAlive && !p.alive) {
+          avatar.deathTimer = 1.1;
+        } else if (!wasAlive && p.alive) {
+          avatar.deathTimer = 0;
+          avatar.bundle.rigRoot.rotation.x = 0;
+          avatar.bundle.rigRoot.position.y = 0;
+          avatar.bundle.group.position.set(p.x, p.y, p.z);
+          avatar.bundle.group.visible = true;
+        }
+        this.applyAvatarTint(avatar, p, isTdm);
+        this.mountRemoteWeapon(avatar, p.loadout, p.weaponId, p.realisticWeaponId);
         avatar.bundle.hpBarFill.scale.x = Math.max(0.01, p.hp / (p.maxHp || 100));
+        avatar.bundle.hpBarHolder.visible = p.alive;
       }
     }
   }
 
-  public syncMultiplayerRoom(room: MpRoomState, myPlayerId: string | null): void {
-    if (this.mode !== 'multiplayer') return;
-    this.wave = room.wave;
-    this.totalWaves = room.totalWaves;
-    const me = myPlayerId ? room.players.find((p) => p.id === myPlayerId) : null;
-    if (me) {
-      this.score = me.score;
-      this.kills = me.kills;
-      this.hp = me.hp;
+  public spawnRemoteShot(
+    shooterId: string,
+    colorStr: string,
+    loadout: LoadoutMode,
+    weaponId: string,
+    end: [number, number, number],
+  ): void {
+    const avatar = this.onlinePlayers.get(shooterId);
+    const start = new THREE.Vector3();
+    if (avatar) {
+      avatar.bundle.muzzlePoint.getWorldPosition(start);
+    } else {
+      start.set(0, 1.5, -5);
     }
-
-    const incomingIds = new Set(room.enemies.map((e) => e.id));
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      if (!incomingIds.has(this.enemies[i].id) && this.enemies[i].aiState !== 'dying') {
-        this.worldGroup.remove(this.enemies[i].bundle.group);
-        this.enemies.splice(i, 1);
-      }
-    }
-
-    for (const se of room.enemies) {
-      let local = this.enemies.find((e) => e.id === se.id);
-      const tx = Math.sin(se.angle) * se.radius;
-      const tz = -Math.cos(se.angle) * se.radius;
-      if (!local) {
-        const cfg = ENEMY_CONFIG[se.type];
-        const bundle = createEnemyModel(se.type);
-        bundle.group.position.set(tx, se.y, tz);
-        bundle.group.userData.serverX = tx;
-        bundle.group.userData.serverY = se.y;
-        bundle.group.userData.serverZ = tz;
-        this.worldGroup.add(bundle.group);
-        local = {
-          id: se.id,
-          type: se.type,
-          bundle,
-          hp: se.hp,
-          maxHp: se.maxHp,
-          speed: cfg.speed,
-          damage: cfg.damage,
-          fireInterval: cfg.fireInterval,
-          windupTime: cfg.windupTime,
-          fireCooldown: 2.2 + Math.random() * 1.4,
-          windupRemaining: 0,
-          stunRemaining: se.stunned ? 1.5 : 0,
-          slowRemaining: 0,
-          hitFlashRemaining: 0,
-          staggerRemaining: 0,
-          dodgeCooldown: 99,
-          dodgeVel: new THREE.Vector3(),
-          aiState: 'advance',
-          stateTimer: 2,
-          targetCover: null,
-          crouchAmount: 0,
-          walkCycle: Math.random() * Math.PI * 2,
-          strafeDir: 1,
-          bobPhase: Math.random() * Math.PI * 2,
-          shieldTriggered: false,
-          shieldRemaining: 0,
-          deathTimer: 0,
-          dead: false,
-        };
-        this.enemies.push(local);
-      } else {
-        local.hp = se.hp;
-        local.maxHp = se.maxHp;
-        local.bundle.group.userData.serverX = tx;
-        local.bundle.group.userData.serverY = se.y;
-        local.bundle.group.userData.serverZ = tz;
-        local.stunRemaining = se.stunned ? Math.max(local.stunRemaining, 0.35) : 0;
-      }
-    }
-  }
-
-  public spawnRemoteBeam(colorStr: string, weaponId: WeaponId, end: [number, number, number]): void {
-    const start = new THREE.Vector3(Math.random() > 0.5 ? 2.4 : -2.4, 1.45, 5.2);
     const target = new THREE.Vector3(end[0], end[1], end[2]);
     const colorHex = new THREE.Color(colorStr).getHex();
     const radius =
-      weaponId === 'rocket' || weaponId === 'boss'
-        ? 0.095
-        : weaponId === 'plasma'
-          ? 0.085
-          : weaponId === 'ion'
-            ? 0.055
-            : 0.035;
-    this.spawnMovingBolt(start, target, colorHex, radius, 0.14);
+      loadout === 'realistic'
+        ? 0.028
+        : weaponId === 'rocket' || weaponId === 'boss'
+          ? 0.095
+          : weaponId === 'plasma'
+            ? 0.085
+            : weaponId === 'ion'
+              ? 0.055
+              : 0.036;
+    this.spawnMovingBolt(start, target, colorHex, radius, 0.12);
+    soundEngine.playEnemyShot(this.computePan(start));
   }
 
-  public triggerRemoteEmp(playerName: string): void {
+  public handlePlayerDamaged(data: {
+    shooterId: string;
+    victimId: string;
+    damage: number;
+    hp: number;
+    isCrit: boolean;
+  }): void {
+    if (data.victimId === this.myPlayerId) {
+      this.hp = Math.max(0, data.hp);
+      this.shieldRegenDelay = 3.2;
+      this.damageFlashSeq += 1;
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.28);
+      soundEngine.playPlayerHurt();
+      return;
+    }
+
+    const avatar = this.onlinePlayers.get(data.victimId);
+    if (avatar) {
+      avatar.hp = Math.max(0, data.hp);
+      avatar.hitFlashRemaining = 0.1;
+      avatar.bundle.hpBarFill.scale.x = Math.max(0.01, avatar.hp / (avatar.maxHp || 100));
+      if (data.shooterId === this.myPlayerId) {
+        this.shotsHit += 1;
+        if (data.isCrit) this.crits += 1;
+        this.hitMarker = data.hp <= 0 ? 'kill' : data.isCrit ? 'crit' : 'hit';
+        this.hitMarkerSeq += 1;
+        soundEngine.playHit(data.isCrit, this.computePan(avatar.bundle.group.position));
+        const screen = this.projectToScreen(avatar.bundle.group.position, 2.0);
+        if (screen) {
+          this.popups.push({
+            id: this.nextPopupId++,
+            text: data.isCrit ? `${data.damage}!` : `${data.damage}`,
+            x: screen.x + (Math.random() - 0.5) * 3,
+            y: screen.y,
+            color: data.isCrit ? '#FACC15' : '#FFFFFF',
+            isCrit: data.isCrit,
+            life: 0.72,
+          });
+          if (this.popups.length > 14) this.popups.shift();
+        }
+      }
+    }
+  }
+
+  public handlePlayerKilled(killerId: string, victimId: string, killerName: string, victimName: string): void {
+    if (victimId === this.myPlayerId) {
+      this.myAlive = false;
+      this.hp = 0;
+      this.isFiringHeld = false;
+      this.triggerWaveBanner(`أُقصيت بواسطة ${killerName}`);
+      soundEngine.playExplosion(false);
+    } else {
+      const avatar = this.onlinePlayers.get(victimId);
+      if (avatar) {
+        avatar.alive = false;
+        avatar.deathTimer = 1.1;
+        const pos = avatar.bundle.group.position.clone().add(new THREE.Vector3(0, 1.1, 0));
+        this.spawnBurst(pos, 0xff2e54, 20);
+        this.spawnShockRing(pos, 0xff2e54, 3.0, 0.35);
+        soundEngine.playExplosion(false, this.computePan(pos));
+      }
+      if (killerId === this.myPlayerId) {
+        this.hitstopTimer = 0.032;
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.16);
+        this.energy = Math.min(this.maxEnergy, this.energy + 18);
+        this.popups.push({
+          id: this.nextPopupId++,
+          text: `إقصاء ${victimName}`,
+          x: 50,
+          y: 34,
+          color: '#00D4FF',
+          isCrit: true,
+          life: 1.0,
+        });
+      }
+    }
+  }
+
+  public handlePlayerRespawned(playerId: string, x: number, y: number, z: number, hp: number): void {
+    if (playerId === this.myPlayerId) {
+      this.myAlive = true;
+      this.hp = hp;
+      this.shield = this.maxShield;
+      this.playerPos.set(x, 1.68, z);
+      this.camera.position.set(x, 1.68, z);
+      this.ammo = this.getActiveWeaponStats().magSize;
+      this.isReloading = false;
+      this.triggerWaveBanner('عدت إلى المعركة!');
+      return;
+    }
+    const avatar = this.onlinePlayers.get(playerId);
+    if (avatar) {
+      avatar.alive = true;
+      avatar.hp = hp;
+      avatar.deathTimer = 0;
+      avatar.targetPos.set(x, y, z);
+      avatar.bundle.group.position.set(x, y, z);
+      avatar.bundle.rigRoot.rotation.x = 0;
+      avatar.bundle.rigRoot.position.y = 0;
+      avatar.bundle.group.visible = true;
+      avatar.bundle.hpBarHolder.visible = true;
+      avatar.bundle.hpBarFill.scale.x = 1;
+    }
+  }
+
+  public triggerRemoteEmpAt(x: number, z: number, playerName: string): void {
     this.empFlashSeq += 1;
     soundEngine.playEmp();
-    this.spawnShockRing(new THREE.Vector3(this.playerPos.x, 0.18, this.playerPos.z - 2), 0x00d4ff, 26, 0.65);
+    this.spawnShockRing(new THREE.Vector3(x, 0.18, z), 0x00d4ff, 21, 0.65);
     this.triggerWaveBanner(`نبضة EMP من ${playerName}`);
-  }
-
-  public triggerRemoteKill(enemyId: number, killerName: string, enemyType: EnemyType): void {
-    const found = this.enemies.find((e) => e.id === enemyId);
-    if (found && found.aiState !== 'dying') {
-      found.aiState = 'dying';
-      found.deathTimer = 0.85;
-      found.dead = true;
-      const pos = found.bundle.group.position.clone();
-      pos.y += enemyType === 'boss' ? 2.2 : enemyType === 'drone' ? 0 : 1.1;
-      this.spawnBurst(pos, enemyType === 'boss' ? 0xff2e54 : 0x00d4ff, enemyType === 'boss' ? 32 : 18);
-      soundEngine.playExplosion(enemyType === 'boss', this.computePan(pos));
-    }
-    if (killerName) {
-      this.popups.push({
-        id: this.nextPopupId++,
-        text: `${killerName} +`,
-        x: 50 + (Math.random() - 0.5) * 14,
-        y: 34,
-        color: '#00D4FF',
-        isCrit: false,
-        life: 0.9,
-      });
-    }
   }
 
   public triggerRemoteWaveBanner(text: string): void {
@@ -1454,7 +1670,7 @@ export class LaserWarsEngine {
   }
 
   public triggerEmp(): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || !this.myAlive) return;
     if (this.energy < 50 || this.empCooldown > 0) return;
 
     this.energy -= 50;
@@ -1463,21 +1679,8 @@ export class LaserWarsEngine {
     this.shakeIntensity = Math.max(this.shakeIntensity, 0.35);
     soundEngine.playEmp();
 
-    this.spawnShockRing(new THREE.Vector3(this.playerPos.x, 0.18, this.playerPos.z), 0x00d4ff, 26, 0.65);
-
-    if (this.mode === 'multiplayer') {
-      this.callbacks.onMpEmp?.();
-      this.emitHud();
-      return;
-    }
-
-    for (const enemy of this.enemies) {
-      if (enemy.dead || enemy.aiState === 'dying') continue;
-      enemy.stunRemaining = 2.4;
-      enemy.windupRemaining = 0;
-      enemy.bundle.telegraphMaterial.emissiveIntensity = 0.5;
-      this.damageEnemy(enemy, Math.round(58 + this.wave * 6), false, true, false);
-    }
+    this.spawnShockRing(new THREE.Vector3(this.playerPos.x, 0.18, this.playerPos.z), 0x00d4ff, 21, 0.65);
+    this.callbacks.onPvpEmp?.();
     this.emitHud();
   }
 
@@ -1598,7 +1801,7 @@ export class LaserWarsEngine {
   }
 
   private tryFire(): void {
-    if (this.phase !== 'playing' || this.isReloading || this.fireCooldown > 0) return;
+    if (this.phase !== 'playing' || !this.myAlive || this.isReloading || this.fireCooldown > 0) return;
     const isRealistic = this.activeLoadout === 'realistic';
     const rCfg = isRealistic ? getRealisticWeapon(this.realisticWeaponId) : null;
     const colorHex = this.getActiveWeaponColorHex();
@@ -1699,35 +1902,25 @@ export class LaserWarsEngine {
       muzzleWorld.copy(this.camera.position);
     }
 
-    // Gather live targets once for all pellets
+    // Gather live opposing human player hitboxes ONLY (zero AI bots)
     const inAr = this.cameraActive || this.arTrackingMode === 'webxr';
     const activeCam = this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera;
     const baseAimNdc = this.customRayActive ? this.lastAimNdc : _centerNdc;
 
-    const liveHitMeshes: THREE.Object3D[] = [];
-    const meshToEnemy = new Map<THREE.Object3D, ActiveEnemy>();
-    for (const enemy of this.enemies) {
-      if (enemy.dead || enemy.aiState === 'dying') continue;
-      for (const m of enemy.bundle.hitMeshes) {
-        liveHitMeshes.push(m);
-        meshToEnemy.set(m, enemy);
-      }
+    const isTdm = this.onlineRoom?.matchMode === 'tdm';
+    const pvpHitMeshes: THREE.Object3D[] = [];
+    for (const avatar of this.onlinePlayers.values()) {
+      if (!avatar.alive) continue;
+      if (isTdm && avatar.team === this.myTeam) continue;
+      pvpHitMeshes.push(...avatar.bundle.hitMeshes);
     }
 
-    const teamHitMeshes: THREE.Object3D[] = [];
-    if (this.mode === 'team_pvp' && this.teamRoom && this.teamPlayerId) {
-      const myTeam = this.teamRoom.players[this.teamPlayerId]?.team;
-      for (const avatar of this.teamPlayerMeshes.values()) {
-        if (!avatar.alive || avatar.team === myTeam) continue;
-        teamHitMeshes.push(...avatar.bundle.hitMeshes);
-      }
-    }
-
-    const allTargetMeshes = [...liveHitMeshes, ...teamHitMeshes];
     const pelletCount = Math.max(1, stats.pellets);
     const spreadScale = this.isAiming ? 0.65 : 1;
-    let anyHit = false;
-    let anyEnemyHit = false;
+    let firstBeamEnd = new THREE.Vector3(0, 1.5, -10);
+    let bestTargetId: string | null = null;
+    let bestIsCrit = false;
+    const pelletsByPlayer = new Map<string, { count: number; isCrit: boolean }>();
 
     const boltRadius = isRealistic
       ? rCfg!.category === 'sniper'
@@ -1773,79 +1966,31 @@ export class LaserWarsEngine {
         : [];
       const maxHitDist = wallHits.length > 0 ? Math.min(stats.range, wallHits[0].distance) : stats.range;
 
-      const hits = this.raycaster.intersectObjects(allTargetMeshes, false);
-      const hitEnemyList: Array<{ enemy: ActiveEnemy; point: THREE.Vector3; isCrit: boolean }> = [];
-      let hitTeamPlayer: { id: string; point: THREE.Vector3; isCrit: boolean } | null = null;
+      const hits = this.raycaster.intersectObjects(pvpHitMeshes, false);
+      let hitPvpPlayer: { id: string; point: THREE.Vector3; isCrit: boolean; dist: number } | null = null;
 
-      if (hits.length > 0) {
-        const seen = new Set<number>();
-        for (const h of hits) {
-          if (h.distance > maxHitDist + 0.15) continue;
-          const tpId = h.object.userData.teamPlayerId as string | undefined;
-          if (tpId) {
-            hitTeamPlayer = {
-              id: tpId,
-              point: h.point.clone(),
-              isCrit: Boolean(h.object.userData.isCrit),
-            };
-            break;
-          }
-          const enemy = meshToEnemy.get(h.object);
-          if (!enemy || seen.has(enemy.id)) continue;
-          seen.add(enemy.id);
-          hitEnemyList.push({
-            enemy,
+      for (const h of hits) {
+        if (h.distance > maxHitDist + 0.15) continue;
+        const pid = h.object.userData.onlinePlayerId as string | undefined;
+        if (pid) {
+          hitPvpPlayer = {
+            id: pid,
             point: h.point.clone(),
             isCrit: Boolean(h.object.userData.isCrit),
-          });
-          if (!stats.piercing) break;
+            dist: h.distance,
+          };
+          break;
         }
-        if (pelletIdx === 0) {
-          if (hitTeamPlayer) {
-            this.lastRayHitType = hitTeamPlayer.isCrit ? 'mesh_crit' : 'mesh_hit';
-            this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
-          } else if (hitEnemyList.length > 0) {
-            this.lastRayHitType = hitEnemyList[0].isCrit ? 'mesh_crit' : 'mesh_hit';
-            this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
-          } else {
-            this.lastRayHitType = 'miss';
-            this.lastRayHitDist = null;
-          }
-        }
-      } else if (pelletIdx === 0 && !inAr && wallHits.length === 0 && pelletCount === 1) {
-        // Soft cone aim assist ONLY in non-AR virtual desktop mode; AR uses strict 3D mesh collision
-        const camDir = _vec3B;
-        activeCam.getWorldDirection(camDir);
-        let bestEnemy: ActiveEnemy | null = null;
-        let bestAngle = 0.045;
-        for (const enemy of this.enemies) {
-          if (enemy.dead || enemy.aiState === 'dying') continue;
-          const ePos = _vec3C;
-          enemy.bundle.group.getWorldPosition(ePos);
-          ePos.y += enemy.type === 'boss' ? 2.6 : enemy.type === 'drone' ? 0 : 1.35;
-          const toE = ePos.sub(activeCam.position);
-          const dist = toE.length();
-          if (dist > stats.range) continue;
-          toE.normalize();
-          const angle = Math.acos(Math.max(-1, Math.min(1, toE.dot(camDir))));
-          if (angle < bestAngle) {
-            bestAngle = angle;
-            bestEnemy = enemy;
-          }
-        }
-        if (bestEnemy) {
-          const pt = bestEnemy.bundle.group.getWorldPosition(new THREE.Vector3());
-          pt.y += bestEnemy.type === 'boss' ? 2.6 : bestEnemy.type === 'drone' ? 0 : 1.35;
-          hitEnemyList.push({ enemy: bestEnemy, point: pt, isCrit: false });
-          this.lastRayHitType = 'mesh_hit';
-          this.lastRayHitDist = Number(activeCam.position.distanceTo(pt).toFixed(2));
+      }
+
+      if (pelletIdx === 0) {
+        if (hitPvpPlayer) {
+          this.lastRayHitType = hitPvpPlayer.isCrit ? 'mesh_crit' : 'mesh_hit';
+          this.lastRayHitDist = Number(hitPvpPlayer.dist.toFixed(2));
         } else {
           this.lastRayHitType = 'miss';
           this.lastRayHitDist = null;
         }
-      } else if (pelletIdx === 0) {
-        this.lastRayHitType = 'miss';
-        this.lastRayHitDist = null;
       }
 
       const shotDir = _vec3B.copy(this.raycaster.ray.direction);
@@ -1853,44 +1998,18 @@ export class LaserWarsEngine {
         .clone()
         .add(shotDir.multiplyScalar(maxHitDist));
 
-      if (hitTeamPlayer) {
-        beamEnd = hitTeamPlayer.point.clone();
-        anyHit = true;
-        const dmg = hitTeamPlayer.isCrit ? Math.round(stats.damage * 1.6) : stats.damage;
-        this.spawnBurst(hitTeamPlayer.point, colorHex, hitTeamPlayer.isCrit ? 12 : 7);
-        this.hitMarker = hitTeamPlayer.isCrit ? 'crit' : 'hit';
-        this.hitMarkerSeq += 1;
-        soundEngine.playHit(hitTeamPlayer.isCrit);
-        this.callbacks.onTeamHit?.(hitTeamPlayer.id, dmg);
-      } else if (hitEnemyList.length > 0) {
-        beamEnd = hitEnemyList[hitEnemyList.length - 1].point.clone();
-        anyHit = true;
-        anyEnemyHit = true;
-
-        for (const entry of hitEnemyList) {
-          const dmg = entry.isCrit ? Math.round(stats.damage * 1.9) : stats.damage;
-          this.damageEnemy(entry.enemy, dmg, entry.isCrit, false, true);
-          this.spawnBurst(entry.point, colorHex, entry.isCrit ? 14 : 8);
-
-          if (stats.chainCount > 0) {
-            this.triggerChainLightning(
-              entry.enemy,
-              entry.point,
-              Math.round(stats.damage * 0.58),
-              stats.chainCount,
-              colorHex,
-            );
-          }
-          if (stats.splashRadius > 0) {
-            this.spawnShockRing(entry.point, colorHex, stats.splashRadius * 1.25, 0.4);
-            soundEngine.playExplosion(this.weaponId === 'boss' || this.weaponId === 'rocket');
-            for (const other of this.enemies) {
-              if (other.dead || other.aiState === 'dying' || other.id === entry.enemy.id) continue;
-              if (other.bundle.group.position.distanceTo(entry.point) <= stats.splashRadius) {
-                this.damageEnemy(other, Math.round(stats.damage * 0.58), false, true, false);
-              }
-            }
-          }
+      if (hitPvpPlayer) {
+        beamEnd = hitPvpPlayer.point.clone();
+        this.spawnBurst(hitPvpPlayer.point, colorHex, hitPvpPlayer.isCrit ? 12 : 7);
+        const cur = pelletsByPlayer.get(hitPvpPlayer.id) ?? { count: 0, isCrit: false };
+        cur.count += 1;
+        cur.isCrit = cur.isCrit || hitPvpPlayer.isCrit;
+        pelletsByPlayer.set(hitPvpPlayer.id, cur);
+        if (!bestTargetId) {
+          bestTargetId = hitPvpPlayer.id;
+          bestIsCrit = cur.isCrit;
+        } else if (bestTargetId === hitPvpPlayer.id && cur.isCrit) {
+          bestIsCrit = true;
         }
       } else if (wallHits.length > 0) {
         beamEnd = wallHits[0].point.clone();
@@ -1898,13 +2017,11 @@ export class LaserWarsEngine {
         if (stats.splashRadius > 0) {
           this.spawnShockRing(beamEnd, colorHex, stats.splashRadius * 1.15, 0.36);
           soundEngine.playExplosion(this.weaponId === 'boss' || this.weaponId === 'rocket');
-          for (const other of this.enemies) {
-            if (other.dead || other.aiState === 'dying') continue;
-            if (other.bundle.group.position.distanceTo(beamEnd) <= stats.splashRadius) {
-              this.damageEnemy(other, Math.round(stats.damage * 0.55), false, true, false);
-            }
-          }
         }
+      }
+
+      if (pelletIdx === 0) {
+        firstBeamEnd = beamEnd.clone();
       }
 
       this.spawnMovingBolt(
@@ -1914,34 +2031,22 @@ export class LaserWarsEngine {
         boltRadius,
         boltLife,
       );
-
-      if (pelletIdx === 0 && this.mode === 'multiplayer') {
-        this.callbacks.onMpFire?.(this.weaponId, [
-          Number(beamEnd.x.toFixed(2)),
-          Number(beamEnd.y.toFixed(2)),
-          Number(beamEnd.z.toFixed(2)),
-        ]);
-      }
     }
 
-    if (anyHit) {
-      this.shotsHit += 1;
-    }
-
-    // Trigger dodge reaction for near misses
-    if (!anyEnemyHit) {
-      const camDir = _vec3B;
-      activeCam.getWorldDirection(camDir);
-      for (const enemy of this.enemies) {
-        if (enemy.dead || enemy.aiState === 'dying' || enemy.type === 'boss' || enemy.dodgeCooldown > 0) continue;
-        const toE = _vec3C;
-        enemy.bundle.group.getWorldPosition(toE);
-        toE.sub(activeCam.position).normalize();
-        if (toE.dot(camDir) > 0.94) {
-          this.triggerEnemyDodge(enemy);
-        }
-      }
-    }
+    // Send shot to authoritative server (damage & kill validation happens strictly on server!)
+    const hitInfo = bestTargetId ? pelletsByPlayer.get(bestTargetId) : undefined;
+    this.callbacks.onPvpShot?.({
+      loadout: this.activeLoadout,
+      weaponId: isRealistic ? this.realisticWeaponId : this.weaponId,
+      targetPlayerId: bestTargetId,
+      isCrit: hitInfo ? hitInfo.isCrit : bestIsCrit,
+      pelletsHit: hitInfo ? hitInfo.count : 0,
+      end: [
+        Number(firstBeamEnd.x.toFixed(2)),
+        Number(firstBeamEnd.y.toFixed(2)),
+        Number(firstBeamEnd.z.toFixed(2)),
+      ],
+    });
 
     if (this.ammo === 0) {
       this.triggerReload();
@@ -1996,30 +2101,6 @@ export class LaserWarsEngine {
     const finalDmg = enemy.shieldRemaining > 0 ? Math.max(4, Math.round(amount * 0.4)) : amount;
     enemy.hitFlashRemaining = 0.085;
     enemy.staggerRemaining = enemy.type === 'boss' ? 0.09 : 0.22;
-
-    if (this.mode === 'multiplayer') {
-      this.callbacks.onMpHit?.(enemy.id, finalDmg, isCrit);
-      const pan = this.computePan(enemy.bundle.group.position);
-      if (!isSplashOrEmp) soundEngine.playHit(isCrit, pan);
-      if (isCrit) this.crits += 1;
-      const screen = this.projectToScreen(enemy.bundle.group.position, enemy.type === 'boss' ? 3.2 : 1.8);
-      if (screen) {
-        this.popups.push({
-          id: this.nextPopupId++,
-          text: isCrit ? `${finalDmg}!` : `${finalDmg}`,
-          x: screen.x + (Math.random() - 0.5) * 4,
-          y: screen.y,
-          color: isCrit ? '#FACC15' : '#FFFFFF',
-          isCrit,
-          life: 0.72,
-        });
-      }
-      if (updateMarker) {
-        this.hitMarker = isCrit ? 'crit' : 'hit';
-        this.hitMarkerSeq += 1;
-      }
-      return;
-    }
 
     enemy.hp -= finalDmg;
 
@@ -2217,11 +2298,6 @@ export class LaserWarsEngine {
     }
     this.hp = Math.max(0, this.hp - remaining);
 
-    if (this.mode === 'multiplayer') {
-      this.callbacks.onMpHurt?.(this.hp);
-      return;
-    }
-
     if (this.hp <= 0) {
       this.finishMatch(false);
     }
@@ -2279,10 +2355,12 @@ export class LaserWarsEngine {
       this.scene.remove(bolt.mesh);
     }
     this.enemyBolts = [];
-    for (const avatar of this.teamPlayerMeshes.values()) {
+    for (const avatar of this.onlinePlayers.values()) {
       this.worldGroup.remove(avatar.bundle.group);
+      (avatar.nameSprite.material as THREE.SpriteMaterial).map?.dispose();
+      (avatar.nameSprite.material as THREE.SpriteMaterial).dispose();
     }
-    this.teamPlayerMeshes.clear();
+    this.onlinePlayers.clear();
   }
 
   private scheduleNextFrame(): void {
@@ -2662,50 +2740,83 @@ export class LaserWarsEngine {
       }
     }
 
-    // Smooth remote team avatars & push local pose to Firebase
-    if (this.mode === 'team_pvp') {
-      this.callbacks.onTeamPose?.(this.playerPos.x, this.playerPos.z, this.yaw, this.weaponId);
-      for (const avatar of this.teamPlayerMeshes.values()) {
-        if (!avatar.alive) continue;
-        const p = avatar.bundle.group.position;
-        const prevX = p.x;
-        const prevZ = p.z;
-        p.x = THREE.MathUtils.damp(p.x, avatar.targetPos.x, 9, dt);
-        p.z = THREE.MathUtils.damp(p.z, avatar.targetPos.z, 9, dt);
-        avatar.bundle.group.rotation.y = THREE.MathUtils.damp(
-          avatar.bundle.group.rotation.y,
-          avatar.targetYaw,
-          10,
-          dt,
-        );
-        const spd = Math.hypot(p.x - prevX, p.z - prevZ) / Math.max(0.01, dt);
-        this.animateMechLimbs(avatar.bundle, time * 5.2, spd, time);
-        avatar.bundle.hpBarHolder.lookAt(this.camera.position);
-      }
+    // Smooth real remote human player avatars & push local pose to authoritative WebSocket server (15Hz)
+    this.poseSendTimer += dt;
+    if (this.poseSendTimer >= 0.066) {
+      this.poseSendTimer = 0;
+      const curMoveSpeed = this.myAlive ? moveMag * moveSpeed : 0;
+      this.callbacks.onPvpPose?.(
+        Number(this.playerPos.x.toFixed(2)),
+        Number(this.playerPos.z.toFixed(2)),
+        Number(this.yaw.toFixed(3)),
+        Number(this.pitch.toFixed(3)),
+        Number(curMoveSpeed.toFixed(2)),
+      );
     }
 
-    // Wave spawning (single-player only)
-    if (this.mode !== 'multiplayer' && this.mode !== 'team_pvp') {
-      if (this.waveSpawnQueue.length > 0 && this.enemies.filter((e) => !e.dead).length < 7) {
-        this.spawnTimer -= dt;
-        if (this.spawnTimer <= 0) {
-          this.spawnEnemy(this.waveSpawnQueue.shift()!);
-          this.spawnTimer = Math.max(0.55, 1.35 - this.wave * 0.06);
-        }
-      } else if (this.waveSpawnQueue.length === 0 && this.enemies.every((e) => e.dead)) {
-        if (this.waveDelayTimer <= 0) {
-          if (this.mode !== 'survival' && this.wave >= this.totalWaves) {
-            this.finishMatch(true);
-            return;
-          }
-          soundEngine.playWaveClear();
-          this.waveDelayTimer = 1.9;
-          this.hp = Math.min(this.maxHp, this.hp + 15);
+    for (const avatar of this.onlinePlayers.values()) {
+      if (!avatar.alive) {
+        if (avatar.deathTimer > 0) {
+          avatar.deathTimer -= dt;
+          avatar.bundle.rigRoot.rotation.x = THREE.MathUtils.damp(
+            avatar.bundle.rigRoot.rotation.x,
+            -Math.PI / 2.2,
+            6,
+            dt,
+          );
+          avatar.bundle.rigRoot.position.y = THREE.MathUtils.damp(
+            avatar.bundle.rigRoot.position.y,
+            -0.3,
+            6,
+            dt,
+          );
         } else {
-          this.waveDelayTimer -= dt;
-          if (this.waveDelayTimer <= 0) this.startWave(this.wave + 1);
+          avatar.bundle.group.visible = false;
+        }
+        continue;
+      }
+
+      avatar.bundle.group.visible = true;
+      avatar.bundle.rigRoot.rotation.x = THREE.MathUtils.damp(avatar.bundle.rigRoot.rotation.x, 0, 10, dt);
+      avatar.bundle.rigRoot.position.y = THREE.MathUtils.damp(avatar.bundle.rigRoot.position.y, 0, 10, dt);
+
+      const p = avatar.bundle.group.position;
+      const prevX = p.x;
+      const prevZ = p.z;
+      p.x = THREE.MathUtils.damp(p.x, avatar.targetPos.x, 12, dt);
+      p.z = THREE.MathUtils.damp(p.z, avatar.targetPos.z, 12, dt);
+      const desiredRotY = avatar.targetYaw + Math.PI;
+      avatar.bundle.group.rotation.y = THREE.MathUtils.damp(
+        avatar.bundle.group.rotation.y,
+        desiredRotY,
+        14,
+        dt,
+      );
+
+      if (avatar.hitFlashRemaining > 0) {
+        avatar.hitFlashRemaining -= dt;
+        const flashOn = avatar.hitFlashRemaining > 0;
+        const baseHex = new THREE.Color(avatar.color).getHex();
+        for (const m of avatar.bundle.bodyMaterials) {
+          m.emissive.setHex(flashOn ? 0xffffff : baseHex);
+          m.emissiveIntensity = flashOn ? 0.85 : 0.24;
         }
       }
+
+      if (avatar.stunUntil > Date.now()) {
+        avatar.bundle.rigRoot.rotation.z = Math.sin(time * 30) * 0.08;
+      } else {
+        avatar.bundle.rigRoot.rotation.z = 0;
+      }
+
+      const spd = Math.max(
+        avatar.moveSpeed,
+        Math.hypot(p.x - prevX, p.z - prevZ) / Math.max(0.01, dt),
+      );
+      avatar.walkCycle += dt * Math.max(2.2, spd * 2.1);
+      this.animateMechLimbs(avatar.bundle, avatar.walkCycle, spd, time);
+      avatar.bundle.hpBarHolder.lookAt(this.camera.position);
+      avatar.nameSprite.material.opacity = avatar.connected ? 0.96 : 0.45;
     }
 
     // Update enemies with articulated animations, cover AI, hit stagger, & death collapse!
@@ -2990,54 +3101,42 @@ export class LaserWarsEngine {
       if (this.popups[i].life <= 0) this.popups.splice(i, 1);
     }
 
-    // Reticle lock-on check + Red Camera-FOV Enemy Threat Detection!
+    // Reticle lock-on check + Red Camera-FOV Opponent Threat Detection! (Real human players only)
     const lockCam = this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera;
     this.raycaster.setFromCamera(_centerNdc, lockCam);
-    const liveEnemies = this.enemies.filter((e) => !e.dead && e.aiState !== 'dying');
-    const meshes = liveEnemies.flatMap((e) => e.bundle.hitMeshes);
-    const myTeam = this.teamRoom && this.teamPlayerId ? this.teamRoom.players[this.teamPlayerId]?.team : null;
-    const oppAvatars = Array.from(this.teamPlayerMeshes.values()).filter((a) => a.alive && a.team !== myTeam);
-    const teamMeshes = oppAvatars.flatMap((a) => a.bundle.hitMeshes);
+    const isTdmMode = this.onlineRoom?.matchMode === 'tdm';
+    const oppAvatars = Array.from(this.onlinePlayers.values()).filter(
+      (a) => a.alive && (!isTdmMode || a.team !== this.myTeam),
+    );
+    const oppMeshes = oppAvatars.flatMap((a) => a.bundle.hitMeshes);
 
-    const lockHits = this.raycaster.intersectObjects([...meshes, ...teamMeshes], false);
+    const lockHits = this.raycaster.intersectObjects(oppMeshes, false);
     if (lockHits.length > 0) {
       const hitObj = lockHits[0].object;
-      const foundTeam = oppAvatars.find((a) => a.bundle.hitMeshes.includes(hitObj));
-      if (foundTeam) {
+      const found = oppAvatars.find((a) => a.bundle.hitMeshes.includes(hitObj));
+      if (found) {
         this.targetLockedType = 'assault';
-        this.targetLockName = `${foundTeam.name} (خصم)`;
+        this.targetLockName = `${found.nameText} (خصم)`;
       } else {
-        const found = this.enemies.find((e) => e.bundle.hitMeshes.includes(hitObj));
-        this.targetLockedType = found ? found.type : null;
-        this.targetLockName = found ? ENEMY_CONFIG[found.type].nameAr : null;
+        this.targetLockedType = null;
+        this.targetLockName = null;
       }
     } else {
       this.targetLockedType = null;
       this.targetLockName = null;
     }
 
-    // Red camera-view threat illumination when any enemy or opposing player enters the camera FOV
     lockCam.updateMatrixWorld();
     this._projScreenMatrix.multiplyMatrices(lockCam.projectionMatrix, lockCam.matrixWorldInverse);
     this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
     let maxThreat = 0;
     const probePos = _vec3C;
-    for (const e of liveEnemies) {
-      e.bundle.group.getWorldPosition(probePos);
-      probePos.y += e.type === 'drone' ? 0 : 1.0;
-      if (this._frustum.containsPoint(probePos)) {
-        const dist = lockCam.position.distanceTo(probePos);
-        const closeness = THREE.MathUtils.clamp(1.2 - dist / 18, 0.32, 1);
-        const boost = e.windupRemaining > 0 ? 1 : closeness;
-        if (boost > maxThreat) maxThreat = boost;
-      }
-    }
     for (const a of oppAvatars) {
       a.bundle.group.getWorldPosition(probePos);
       probePos.y += 1.0;
       if (this._frustum.containsPoint(probePos)) {
         const dist = lockCam.position.distanceTo(probePos);
-        const closeness = THREE.MathUtils.clamp(1.2 - dist / 18, 0.45, 1);
+        const closeness = THREE.MathUtils.clamp(1.2 - dist / 18, 0.42, 1);
         if (closeness > maxThreat) maxThreat = closeness;
       }
     }
@@ -3057,20 +3156,29 @@ export class LaserWarsEngine {
 
   private emitHud(): void {
     const stats = this.getActiveWeaponStats();
-    const liveEnemies = this.enemies.filter((e) => !e.dead);
-    const bossEnemy = liveEnemies.find((e) => e.type === 'boss');
+    const isTdm = this.onlineRoom?.matchMode === 'tdm';
+    const liveAvatars = Array.from(this.onlinePlayers.values()).filter((a) => a.alive);
+    const radarBlips: RadarBlip[] = liveAvatars
+      .filter((a) => !isTdm || a.team !== this.myTeam)
+      .map((a, idx) => {
+        const local = _vec3C.copy(a.bundle.group.position);
+        this.camera.worldToLocal(local);
+        return {
+          id: idx + 1,
+          angle: Math.atan2(local.x, -local.z),
+          distNorm: Math.min(1, Math.hypot(local.x, local.z) / 26),
+          type: 'assault' as EnemyType,
+          charging: false,
+        };
+      });
 
-    const radarBlips: RadarBlip[] = liveEnemies.map((e) => {
-      const local = _vec3C.copy(e.bundle.group.position);
-      this.camera.worldToLocal(local);
-      return {
-        id: e.id,
-        angle: Math.atan2(local.x, -local.z),
-        distNorm: Math.min(1, Math.hypot(local.x, local.z) / 26),
-        type: e.type,
-        charging: e.windupRemaining > 0,
-      };
-    });
+    const sortedPlayers = this.onlineRoom
+      ? [...this.onlineRoom.players].sort((a, b) => b.kills - a.kills || b.score - a.score)
+      : [];
+    const leader = sortedPlayers[0] ?? null;
+    const meState = this.onlineRoom && this.myPlayerId
+      ? this.onlineRoom.players.find((p) => p.id === this.myPlayerId) ?? null
+      : null;
 
     this.callbacks.onHudUpdate({
       hp: Math.round(this.hp),
@@ -3079,7 +3187,7 @@ export class LaserWarsEngine {
       maxShield: this.maxShield,
       energy: Math.round(this.energy),
       maxEnergy: this.maxEnergy,
-      empReady: this.energy >= 50 && this.empCooldown <= 0,
+      empReady: this.energy >= 50 && this.empCooldown <= 0 && this.myAlive,
       empCooldown: Number(this.empCooldown.toFixed(1)),
       weaponId: this.weaponId,
       activeLoadout: this.activeLoadout,
@@ -3093,7 +3201,7 @@ export class LaserWarsEngine {
       score: this.score,
       wave: this.wave,
       totalWaves: this.totalWaves,
-      enemiesRemaining: liveEnemies.length + this.waveSpawnQueue.length,
+      enemiesRemaining: liveAvatars.filter((a) => !isTdm || a.team !== this.myTeam).length,
       combo: this.combo,
       comboTimer: this.combo > 0 ? Math.max(0, this.comboTimer / 4.2) : 0,
       kills: this.kills,
@@ -3107,14 +3215,7 @@ export class LaserWarsEngine {
       empFlashSeq: this.empFlashSeq,
       waveBanner: this.waveBanner,
       waveBannerSeq: this.waveBannerSeq,
-      boss: bossEnemy
-        ? {
-            nameAr: ENEMY_CONFIG.boss.nameAr,
-            hp: Math.max(0, Math.round(bossEnemy.hp)),
-            maxHp: bossEnemy.maxHp,
-            shieldActive: bossEnemy.shieldRemaining > 0,
-          }
-        : null,
+      boss: null,
       radarBlips,
       popups: this.popups.map(({ id, text, x, y, color, isCrit }) => ({
         id,
@@ -3137,24 +3238,30 @@ export class LaserWarsEngine {
       enemyInFov: this.enemyInFov,
       fovThreatLevel: Number(this.fovThreatLevel.toFixed(2)),
       weaponSwitching: this.weaponSwitchPhase !== 'none',
-      teamMatch:
-        this.mode === 'team_pvp' && this.teamRoom && this.teamPlayerId
-          ? {
-              roomCode: this.teamRoom.code,
-              myTeam: this.teamRoom.players[this.teamPlayerId]?.team ?? 'blue',
-              blueScore: this.teamRoom.blueScore,
-              redScore: this.teamRoom.redScore,
-              scoreLimit: this.teamRoom.scoreLimit,
-              respawnSec:
-                this.teamRoom.players[this.teamPlayerId]?.alive === false
-                  ? Math.max(
-                      0,
-                      Math.ceil((this.teamRoom.players[this.teamPlayerId].respawnAt - Date.now()) / 1000),
-                    )
-                  : 0,
-              killFeed: this.teamRoom.killFeed ?? [],
-            }
-          : null,
+      pingMs: this.pingMs,
+      connectionStatus: this.connectionStatus,
+      onlinePlayersCount: this.onlinePlayersCount,
+      matchPlayersCount: this.onlineRoom ? this.onlineRoom.players.length : 0,
+      pvpMatch: this.onlineRoom
+        ? {
+            roomCode: this.onlineRoom.code,
+            matchMode: this.onlineRoom.matchMode,
+            myTeam: this.myTeam,
+            blueScore: this.onlineRoom.blueScore,
+            redScore: this.onlineRoom.redScore,
+            myKills: meState?.kills ?? this.kills,
+            myDeaths: meState?.deaths ?? this.myDeaths,
+            scoreLimit: this.onlineRoom.scoreLimit,
+            respawnSec:
+              meState && !meState.alive && meState.respawnAt > 0
+                ? Math.max(0, Math.ceil((meState.respawnAt - Date.now()) / 1000))
+                : 0,
+            leaderName: leader?.name ?? '',
+            leaderKills: leader?.kills ?? 0,
+            killFeed: this.onlineRoom.killFeed ?? [],
+          }
+        : null,
+      teamMatch: null,
       mode: this.mode,
       arenaId: this.arenaId,
       stageId: this.stageId,

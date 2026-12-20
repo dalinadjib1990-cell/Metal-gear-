@@ -1,8 +1,23 @@
 import { useRef, useState } from 'react';
-import { ArrowLeftRight, Camera, CameraOff, ClipboardCheck, Compass, Crosshair, Focus, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Camera,
+  CameraOff,
+  ClipboardCheck,
+  Compass,
+  Crosshair,
+  Focus,
+  Pause,
+  RotateCw,
+  Signal,
+  Volume2,
+  VolumeX,
+  WifiOff,
+  Wind,
+  Zap,
+} from 'lucide-react';
 import { WEAPON_ORDER, WEAPONS } from '../data/gameData';
 import { getRealisticWeapon } from '../data/realisticWeapons';
-import { MpPlayerInfo } from '../net/multiplayerClient';
 import { HudSnapshot, WeaponId } from '../types/game';
 import { CrosshairSVG } from './CrosshairSVG';
 
@@ -28,8 +43,6 @@ interface GameHUDProps {
   onMoveInput: (x: number, y: number) => void;
   onDash: () => void;
   onOpenDiagnostics: () => void;
-  mpPlayers?: MpPlayerInfo[];
-  mpRoomCode?: string | null;
 }
 
 export function GameHUD({
@@ -54,8 +67,6 @@ export function GameHUD({
   onMoveInput,
   onDash,
   onOpenDiagnostics,
-  mpPlayers,
-  mpRoomCode,
 }: GameHUDProps) {
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
   const joyPointerIdRef = useRef<number | null>(null);
@@ -94,8 +105,7 @@ export function GameHUD({
   const isRealistic = hud.activeLoadout === 'realistic';
   const activeWeaponCount = isRealistic ? unlockedRealistic.length : unlockedWeapons.length;
   const realisticStrip = unlockedRealistic.slice(0, 7);
-  const waveText =
-    hud.mode === 'survival' ? `الموجة ${hud.wave}` : `الموجة ${hud.wave} / ${hud.totalWaves}`;
+  const pvp = hud.pvpMatch;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 overflow-hidden">
@@ -197,31 +207,61 @@ export function GameHUD({
         </div>
       )}
 
-      {/* Team vs Team Live Scoreboard (Firebase PvP) */}
-      {hud.teamMatch && (
-        <div className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
-          <div className="hud-panel chamfer-btn px-4 py-1.5 flex items-center gap-4 text-xs sm:text-sm">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#00b4ff]" />
-              <span className="text-sky-200 font-bold">الأزرق</span>
-              <span className="font-mono-num text-base font-bold text-white">{hud.teamMatch.blueScore}</span>
-            </div>
-            <span className="text-[10px] text-slate-400 font-mono-num">/ {hud.teamMatch.scoreLimit}</span>
-            <div className="flex items-center gap-1.5">
-              <span className="font-mono-num text-base font-bold text-white">{hud.teamMatch.redScore}</span>
-              <span className="text-rose-200 font-bold">الأحمر</span>
-              <span className="w-2.5 h-2.5 rounded-full bg-[#ff2e54]" />
-            </div>
+      {/* Authoritative Online PvP Live Scoreboard (TDM Blue vs Red OR FFA Leader) */}
+      {pvp && (
+        <div className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 z-20">
+          <div className="hud-panel chamfer-btn px-4 py-1.5 flex items-center gap-3.5 text-xs sm:text-sm">
+            {pvp.matchMode === 'tdm' ? (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#00b4ff]" />
+                  <span className="text-sky-200 font-bold">الأزرق</span>
+                  <span className="font-mono-num text-base font-bold text-white">{pvp.blueScore}</span>
+                </div>
+                <span className="text-[10px] text-slate-400 font-mono-num">/ {pvp.scoreLimit}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono-num text-base font-bold text-white">{pvp.redScore}</span>
+                  <span className="text-rose-200 font-bold">الأحمر</span>
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#ff2e54]" />
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="text-amber-300 font-bold">FFA</span>
+                <span className="text-slate-300">
+                  المتصدر: <strong className="text-white">{pvp.leaderName || '—'}</strong> ({pvp.leaderKills})
+                </span>
+                <span className="text-[10px] text-slate-400 font-mono-num">الهدف {pvp.scoreLimit}</span>
+              </>
+            )}
           </div>
-          {hud.teamMatch.killFeed.length > 0 && (
+          {pvp.killFeed.length > 0 && (
             <div className="hidden sm:flex flex-col items-center gap-0.5 text-[11px]">
-              {hud.teamMatch.killFeed.slice(-2).map((kf) => (
-                <div key={kf.id} className="bg-black/60 border border-white/10 px-2.5 py-0.5 text-slate-200">
-                  <span className={kf.killerTeam === 'blue' ? 'text-sky-300 font-bold' : 'text-rose-300 font-bold'}>
+              {pvp.killFeed.slice(-3).map((kf) => (
+                <div key={kf.id} className="bg-black/65 border border-white/10 px-2.5 py-0.5 text-slate-200 flex items-center gap-1.5">
+                  <span
+                    className={
+                      kf.killerTeam === 'blue'
+                        ? 'text-sky-300 font-bold'
+                        : kf.killerTeam === 'red'
+                          ? 'text-rose-300 font-bold'
+                          : 'text-amber-300 font-bold'
+                    }
+                  >
                     {kf.killerName}
-                  </span>{' '}
-                  ←{' '}
-                  <span className={kf.victimTeam === 'blue' ? 'text-sky-300' : 'text-rose-300'}>
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    [{kf.weaponNameAr}{kf.isCrit ? ' ★' : ''}]
+                  </span>
+                  <span
+                    className={
+                      kf.victimTeam === 'blue'
+                        ? 'text-sky-300'
+                        : kf.victimTeam === 'red'
+                          ? 'text-rose-300'
+                          : 'text-slate-200'
+                    }
+                  >
                     {kf.victimName}
                   </span>
                 </div>
@@ -231,102 +271,57 @@ export function GameHUD({
         </div>
       )}
 
-      {/* Respawn countdown overlay in Team PvP */}
-      {hud.teamMatch && hud.teamMatch.respawnSec > 0 && (
-        <div className="pointer-events-none fixed inset-0 flex items-center justify-center bg-rose-950/35">
-          <div className="hud-panel-red chamfer-btn px-6 py-4 text-center">
-            <div className="text-lg font-bold text-rose-200">تم إقصاؤك</div>
+      {/* Respawn countdown overlay in Online PvP */}
+      {pvp && pvp.respawnSec > 0 && (
+        <div className="pointer-events-none fixed inset-0 flex items-center justify-center bg-rose-950/38 z-30">
+          <div className="hud-panel-red chamfer-btn px-7 py-4 text-center">
+            <div className="text-xl font-bold text-rose-100">تم إقصاؤك</div>
             <div className="font-mono-num text-sm text-white mt-1">
-              العودة للمعركة خلال {hud.teamMatch.respawnSec}ث
+              العودة للمعركة خلال {pvp.respawnSec}ث
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Boss Health Bar */}
-      {hud.boss && (
-        <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 w-[min(420px,82vw)] hud-panel-red px-4 py-2">
-          <div className="flex items-center justify-between text-xs mb-1">
-            <span className="font-bold text-rose-200">{hud.boss.nameAr}</span>
-            <span className="font-mono-num text-rose-100">
-              {hud.boss.shieldActive ? 'درع نشط · ' : ''}
-              {hud.boss.hp} / {hud.boss.maxHp}
-            </span>
-          </div>
-          <div className="w-full h-2.5 bg-black/70 overflow-hidden">
-            <div
-              className="h-full transition-[width] duration-100"
-              style={{
-                width: `${(hud.boss.hp / hud.boss.maxHp) * 100}%`,
-                backgroundColor: hud.boss.shieldActive ? '#00D4FF' : '#FF2E54',
-              }}
-            />
           </div>
         </div>
       )}
 
       {/* Top Perimeter Cluster */}
       <div className="fixed top-3 inset-x-3 flex items-start justify-between gap-2">
-        {/* Top-Right (RTL start): Wave, Enemies, Score, Combo */}
-        <div className="hud-panel chamfer-btn px-3.5 py-2 flex items-center gap-3.5">
+        {/* Top-Right (RTL start): Room code, K/D, Ping & Players */}
+        <div className="hud-panel chamfer-btn px-3 py-2 flex items-center gap-3">
+          {pvp && (
+            <>
+              <div>
+                <div className="text-[10px] text-slate-400">الغرفة</div>
+                <div className="font-mono-num text-sm font-bold text-[#00D4FF] leading-tight">
+                  #{pvp.roomCode}
+                </div>
+              </div>
+              <div className="w-px h-7 bg-white/15" />
+            </>
+          )}
           <div>
-            <div className="text-[10px] text-slate-400">{waveText}</div>
-            <div className="font-mono-num text-base font-bold text-white leading-tight">
-              {hud.score.toLocaleString('en-US')}
+            <div className="text-[10px] text-slate-400">قتل / موت</div>
+            <div className="font-mono-num text-sm font-bold text-white leading-tight">
+              {pvp ? `${pvp.myKills} / ${pvp.myDeaths}` : `${hud.kills} / 0`}
             </div>
           </div>
           <div className="w-px h-7 bg-white/15" />
           <div>
-            <div className="text-[10px] text-slate-400">الأعداء</div>
-            <div className="font-mono-num text-base font-bold text-[#FF2E54] leading-tight">
-              {hud.enemiesRemaining}
+            <div className="text-[10px] text-slate-400">اللاعبون</div>
+            <div className="font-mono-num text-sm font-bold text-emerald-300 leading-tight">
+              {hud.matchPlayersCount || hud.onlinePlayersCount}
             </div>
           </div>
           <div className="w-px h-7 bg-white/15 hidden sm:block" />
-          <div className="hidden sm:block text-[10px] leading-tight">
-            <div className="text-slate-400">التتبع</div>
-            <div
-              className={
-                hud.arTrackingMode === 'webxr'
-                  ? 'text-emerald-300 font-bold'
-                  : hud.arTrackingMode === 'camera_gyro'
-                    ? 'text-[#00D4FF] font-bold'
-                    : 'text-amber-300 font-bold'
-              }
-            >
-              {hud.arTrackingMode === 'webxr'
-                ? 'WebXR AR'
-                : hud.arTrackingMode === 'camera_gyro'
-                  ? 'كاميرا + جيرو'
-                  : 'بدون كاميرا'}
-            </div>
+          <div className="hidden sm:flex items-center gap-1 text-[11px] font-mono-num">
+            {hud.connectionStatus === 'connected' ? (
+              <Signal className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <WifiOff className="w-3.5 h-3.5 text-rose-400" />
+            )}
+            <span className="text-slate-200">
+              {hud.pingMs !== null ? `${hud.pingMs}ms` : '—'}
+            </span>
           </div>
-          {hud.combo > 1 && (
-            <>
-              <div className="w-px h-7 bg-white/15" />
-              <div>
-                <div className="text-[10px] text-amber-300">سلسلة</div>
-                <div className="font-mono-num text-base font-bold text-amber-300 leading-tight">
-                  ×{hud.combo}
-                </div>
-              </div>
-            </>
-          )}
-          {mpRoomCode && mpPlayers && mpPlayers.length > 0 && (
-            <>
-              <div className="w-px h-7 bg-white/15 hidden sm:block" />
-              <div className="hidden sm:flex items-center gap-2.5 text-[11px]">
-                <span className="font-mono-num text-[#00D4FF] font-bold">#{mpRoomCode}</span>
-                {mpPlayers.slice(0, 4).map((p) => (
-                  <span key={p.id} className="flex items-center gap-1 text-slate-200">
-                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: p.color }} />
-                    <span className="max-w-[64px] truncate">{p.name}</span>
-                    <span className="font-mono-num text-amber-300">{p.score}</span>
-                  </span>
-                ))}
-              </div>
-            </>
-          )}
         </div>
 
         {/* Top-Left (RTL end): Mini Tactical Radar + Quick Utility Controls */}

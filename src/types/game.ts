@@ -4,9 +4,97 @@ export type LoadoutMode = 'scifi' | 'realistic';
 
 export type EnemyType = 'scout' | 'assault' | 'drone' | 'boss';
 
-export type GameMode = 'campaign' | 'survival' | 'daily' | 'multiplayer' | 'team_pvp';
+export type GameMode = 'tdm' | 'ffa' | 'campaign' | 'survival' | 'daily' | 'multiplayer' | 'team_pvp';
+
+export type OnlineMatchMode = 'tdm' | 'ffa';
+
+export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
 export type TeamId = 'blue' | 'red';
+
+export interface OnlineKillFeedItem {
+  id: string;
+  killerId: string;
+  killerName: string;
+  killerTeam: TeamId | null;
+  victimId: string;
+  victimName: string;
+  victimTeam: TeamId | null;
+  weaponNameAr: string;
+  isCrit: boolean;
+  timestamp: number;
+}
+
+export interface OnlinePlayerState {
+  id: string;
+  name: string;
+  color: string;
+  team: TeamId;
+  connected: boolean;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  kills: number;
+  deaths: number;
+  score: number;
+  loadout: LoadoutMode;
+  weaponId: WeaponId;
+  realisticWeaponId: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  moveSpeed: number;
+  respawnAt: number;
+  stunUntil: number;
+}
+
+export interface OnlineRoomState {
+  code: string;
+  matchMode: OnlineMatchMode;
+  arenaId: ArenaId;
+  hostId: string;
+  isPrivate: boolean;
+  phase: 'lobby' | 'playing' | 'ended';
+  scoreLimit: number;
+  blueScore: number;
+  redScore: number;
+  winnerTeam: TeamId | null;
+  winnerPlayerId: string | null;
+  winnerPlayerName: string | null;
+  players: OnlinePlayerState[];
+  killFeed: OnlineKillFeedItem[];
+  updatedAt: number;
+}
+
+export interface ServerStats {
+  onlinePlayers: number;
+  activeRooms: number;
+  queueTdm: number;
+  queueFfa: number;
+}
+
+export interface ServerProfilePayload {
+  name: string;
+  credits: number;
+  xp: number;
+  unlockedWeapons: WeaponId[];
+  selectedWeapon: WeaponId;
+  upgrades: Record<WeaponId, WeaponUpgradeState>;
+  activeLoadout: LoadoutMode;
+  unlockedRealistic: string[];
+  selectedRealistic: string;
+  realisticUpgrades: Record<string, WeaponUpgradeState>;
+  totalKills: number;
+  totalDeaths: number;
+  totalWins: number;
+  totalMatches: number;
+  totalShotsFired: number;
+  totalShotsHit: number;
+  bestScore: number;
+  achievements: string[];
+}
 
 export interface TeamPlayerState {
   id: string;
@@ -284,6 +372,24 @@ export interface HudSnapshot {
   enemyInFov: boolean;
   fovThreatLevel: number; // 0..1 intensity for red camera-edge threat lighting
   weaponSwitching: boolean;
+  pingMs: number | null;
+  connectionStatus: ConnectionStatus;
+  onlinePlayersCount: number;
+  matchPlayersCount: number;
+  pvpMatch?: {
+    roomCode: string;
+    matchMode: OnlineMatchMode;
+    myTeam: TeamId;
+    blueScore: number;
+    redScore: number;
+    myKills: number;
+    myDeaths: number;
+    scoreLimit: number;
+    respawnSec: number;
+    leaderName: string;
+    leaderKills: number;
+    killFeed: OnlineKillFeedItem[];
+  } | null;
   teamMatch?: {
     roomCode: string;
     myTeam: TeamId;

@@ -1,19 +1,20 @@
-import { Award, Home, Play, RotateCcw, ShoppingBag } from 'lucide-react';
+import { Home, Play, ShoppingBag, Users } from 'lucide-react';
 import { MatchResult } from '../types/game';
 
 interface PauseModalProps {
   onResume: () => void;
-  onRestart: () => void;
-  onExit: () => void;
+  onLeaveMatch: () => void;
 }
 
-export function PauseModal({ onResume, onRestart, onExit }: PauseModalProps) {
+export function PauseModal({ onResume, onLeaveMatch }: PauseModalProps) {
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
       <div className="w-full max-w-sm bg-[#070e1c] border border-[#00D4FF]/40 chamfer-card p-6 text-center space-y-5">
         <div>
-          <h2 className="text-2xl font-bold text-white">إيقاف مؤقت</h2>
-          <p className="text-xs text-slate-400 mt-1">المعركة متوقفة مؤقتاً</p>
+          <h2 className="text-2xl font-bold text-white">قائمة المباراة</h2>
+          <p className="text-xs text-slate-400 mt-1">
+            المباراة مستمرة مباشرة أونلاين لباقي اللاعبين
+          </p>
         </div>
 
         <div className="space-y-2.5">
@@ -23,25 +24,16 @@ export function PauseModal({ onResume, onRestart, onExit }: PauseModalProps) {
             className="chamfer-btn w-full py-3 bg-[#00D4FF] hover:bg-[#3de0ff] text-[#050912] font-bold flex items-center justify-center gap-2 cursor-pointer"
           >
             <Play className="w-4 h-4" />
-            <span>متابعة اللعب</span>
+            <span>العودة للمعركة</span>
           </button>
 
           <button
             type="button"
-            onClick={onRestart}
-            className="chamfer-btn w-full py-2.5 bg-[#0e1a30] border border-white/15 hover:border-[#00D4FF] text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>إعادة المحاولة</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onExit}
+            onClick={onLeaveMatch}
             className="chamfer-btn w-full py-2.5 bg-[#1b0c14] border border-[#FF2E54]/40 hover:border-[#FF2E54] text-rose-100 font-semibold flex items-center justify-center gap-2 cursor-pointer"
           >
             <Home className="w-4 h-4" />
-            <span>القائمة الرئيسية</span>
+            <span>مغادرة الغرفة والعودة للرئيسية</span>
           </button>
         </div>
       </div>
@@ -51,18 +43,16 @@ export function PauseModal({ onResume, onRestart, onExit }: PauseModalProps) {
 
 interface ResultModalProps {
   result: MatchResult;
-  canNextStage: boolean;
-  onRetry: () => void;
-  onNextStage: () => void;
+  winnerLabel?: string;
+  onFindMatch: () => void;
   onOpenArmory: () => void;
   onExit: () => void;
 }
 
 export function ResultModal({
   result,
-  canNextStage,
-  onRetry,
-  onNextStage,
+  winnerLabel,
+  onFindMatch,
   onOpenArmory,
   onExit,
 }: ResultModalProps) {
@@ -79,11 +69,14 @@ export function ResultModal({
               result.victory ? 'text-[#00D4FF]' : 'text-[#FF2E54]'
             }`}
           >
-            {result.victory ? 'MISSION COMPLETE' : 'DEFEATED'}
+            {result.victory ? 'VICTORY' : 'MATCH ENDED'}
           </div>
           <h2 className="text-3xl font-bold text-white">
-            {result.victory ? 'نصر ساحق!' : 'انتهت المواجهة'}
+            {result.victory ? 'فوز مستحق!' : 'انتهت المباراة'}
           </h2>
+          {winnerLabel && (
+            <div className="text-xs text-slate-300 mt-1">{winnerLabel}</div>
+          )}
           {result.leveledUp && (
             <div className="mt-2 text-xs font-bold text-amber-300">
               ترقية مستوى! أصبحت الآن المستوى {result.newLevel}
@@ -100,7 +93,7 @@ export function ResultModal({
             </div>
           </div>
           <div className="bg-[#0b1528] border border-white/10 p-3">
-            <div className="text-[10px] text-slate-400">القتلى</div>
+            <div className="text-[10px] text-slate-400">الإقصاءات</div>
             <div className="font-mono-num text-lg font-bold text-[#FF2E54]">{result.kills}</div>
           </div>
           <div className="bg-[#0b1528] border border-white/10 p-3">
@@ -110,46 +103,20 @@ export function ResultModal({
         </div>
 
         <div className="flex items-center justify-between px-4 py-2.5 bg-[#0b1528] border border-amber-400/30 text-sm">
-          <span className="text-slate-300">المكافآت المكتسبة</span>
+          <span className="text-slate-300">مكافآت الخادم</span>
           <span className="font-mono-num font-bold text-amber-300">
             +{result.creditsEarned} رصيد · +{result.xpEarned} XP
           </span>
         </div>
 
-        {result.newlyUnlockedAchievements.length > 0 && (
-          <div className="space-y-1.5">
-            {result.newlyUnlockedAchievements.map((ach) => (
-              <div
-                key={ach.id}
-                className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-500/12 border border-emerald-400/35 text-xs"
-              >
-                <span className="flex items-center gap-2 font-bold text-emerald-200">
-                  <Award className="w-4 h-4" />
-                  إنجاز جديد: {ach.titleAr}
-                </span>
-                <span className="font-mono-num text-amber-300">+{ach.rewardCredits}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
         <div className="space-y-2">
-          {result.victory && canNextStage && (
-            <button
-              type="button"
-              onClick={onNextStage}
-              className="chamfer-btn w-full py-3 bg-[#00D4FF] hover:bg-[#38dfff] text-[#050912] font-bold cursor-pointer"
-            >
-              المرحلة التالية
-            </button>
-          )}
           <button
             type="button"
-            onClick={onRetry}
-            className="chamfer-btn w-full py-2.5 bg-[#FF2E54] hover:bg-[#ff496b] text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+            onClick={onFindMatch}
+            className="chamfer-btn w-full py-3 bg-[#FF2E54] hover:bg-[#ff496b] text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
           >
-            <RotateCcw className="w-4 h-4" />
-            <span>إعادة اللعب</span>
+            <Users className="w-4 h-4" />
+            <span>مباراة أونلاين جديدة</span>
           </button>
           <div className="grid grid-cols-2 gap-2">
             <button
