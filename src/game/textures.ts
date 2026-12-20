@@ -213,6 +213,18 @@ export function createArenaFloorPbr(arenaId: ArenaId, maxAnisotropy: number): Fl
     }
   }
 
+  // Daylight look: strip the neon sci-fi palette down to natural concrete / grass / dirt tones
+  ac.globalCompositeOperation = 'saturation';
+  ac.fillStyle = '#808080';
+  ac.fillRect(0, 0, size, size);
+  ac.globalCompositeOperation = 'screen';
+  ac.fillStyle = arenaId === 'garden' ? '#5f7d45' : arenaId === 'yard' ? '#938a7c' : '#8f8b82';
+  ac.fillRect(0, 0, size, size);
+  ac.globalCompositeOperation = 'source-over';
+  // no glowing seams
+  ec.fillStyle = '#000000';
+  ec.fillRect(0, 0, size, size);
+
   const repeat = 12;
   const map = finalizeTex(albedo, true, repeat, repeat, maxAnisotropy);
   const bumpMap = finalizeTex(bump, false, repeat, repeat, maxAnisotropy);

@@ -303,314 +303,7 @@ export function createEnemyModel(type: EnemyType): EnemyMeshBundle {
   shadow.position.y = 0.025;
   group.add(shadow);
 
-  if (type === 'scout') {
-    // Sleek sculpted bipedal interceptor (Strider)
-    const pelvisGeo = makeBeveledPlate(
-      [[-0.24, 0.12], [0.24, 0.12], [0.16, -0.14], [-0.16, -0.14]],
-      0.26,
-      0.04,
-    );
-    const pelvis = new THREE.Mesh(pelvisGeo, frameMat);
-    pelvis.position.y = 0.96;
-    pelvis.castShadow = true;
-    rigRoot.add(pelvis);
-
-    spine.position.set(0, 1.04, 0);
-    rigRoot.add(spine);
-
-    const torsoGeo = makeBeveledPlate(
-      [[-0.3, 0.34], [0.3, 0.34], [0.38, 0.1], [0.22, -0.22], [-0.22, -0.22], [-0.38, 0.1]],
-      0.34,
-      0.05,
-    );
-    const torso = new THREE.Mesh(torsoGeo, plateMat);
-    torso.position.y = 0.34;
-    torso.castShadow = true;
-
-    const chestTrim = new THREE.Mesh(
-      makeBeveledPlate([[-0.18, 0.1], [0.18, 0.1], [0.11, -0.08], [-0.11, -0.08]], 0.08, 0.02),
-      frameMat,
-    );
-    chestTrim.position.set(0, 0.36, 0.21);
-
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.09, 14, 12), coreMaterial);
-    core.position.set(0, 0.36, 0.24);
-    const coreGlow = makeGlowSprite(0xff2e54, 0.48, 0.75);
-    coreGlow.position.copy(core.position);
-
-    // Dorsal thruster pack
-    const pack = new THREE.Mesh(
-      makeBeveledPlate([[-0.18, 0.2], [0.18, 0.2], [0.24, -0.15], [-0.24, -0.15]], 0.16, 0.03),
-      frameMat,
-    );
-    pack.position.set(0, 0.42, -0.24);
-    const jetL = new THREE.Mesh(makeLathePart([[0.03, 0], [0.06, -0.14], [0.05, -0.16]], 12), jointMat);
-    jetL.position.set(-0.12, 0.25, -0.26);
-    const jetR = jetL.clone();
-    jetR.position.x = 0.12;
-    const tSpriteL = makeGlowSprite(0x00d4ff, 0.36, 0.8);
-    tSpriteL.position.set(-0.12, 0.06, -0.26);
-    const tSpriteR = makeGlowSprite(0x00d4ff, 0.36, 0.8);
-    tSpriteR.position.set(0.12, 0.06, -0.26);
-    thrusterSprites.push(tSpriteL, tSpriteR);
-
-    // Sculpted swept helmet head
-    head.position.set(0, 0.74, 0.04);
-    const helmetGeo = makeLathePart(
-      [[0.04, 0], [0.18, 0.04], [0.22, 0.14], [0.17, 0.26], [0.0, 0.31]],
-      12,
-    );
-    const helmet = new THREE.Mesh(helmetGeo, plateMat);
-    helmet.scale.set(1.0, 1.0, 1.28);
-    helmet.castShadow = true;
-    const visor = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.032, 8, 16, Math.PI * 0.7), coreMaterial);
-    visor.rotation.y = Math.PI * 0.15;
-    visor.rotation.x = Math.PI / 2;
-    visor.position.set(0, 0.15, 0.12);
-    const eyeGlow = makeGlowSprite(0xff2e54, 0.44, 0.8);
-    eyeGlow.position.set(0, 0.15, 0.28);
-    const fin = new THREE.Mesh(
-      makeBeveledPlate([[-0.02, 0.18], [0.02, 0.18], [0.14, -0.05], [-0.02, -0.05]], 0.04, 0.01),
-      accentMat,
-    );
-    fin.rotation.y = Math.PI / 2;
-    fin.position.set(0, 0.28, -0.14);
-    head.add(helmet, visor, eyeGlow, fin);
-
-    // Hydraulic cable from pack to shoulder
-    const cable = new THREE.Mesh(
-      makeHydraulicTube([[-0.18, 0.56, -0.2], [-0.34, 0.62, -0.06], [-0.38, 0.48, 0.04]], 0.022),
-      jointMat,
-    );
-
-    spine.add(torso, chestTrim, core, coreGlow, pack, jetL, jetR, tSpriteL, tSpriteR, head, cable);
-
-    // Articulated reverse-joint legs (Hip -> Thigh -> Knee -> Shin -> Claw foot)
-    const buildScoutLeg = (side: -1 | 1) => {
-      const hip = new THREE.Group();
-      hip.position.set(side * 0.24, 0.94, 0);
-      const hipSphere = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 10), jointMat);
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.36, 4, 8), plateMat);
-      thigh.position.set(0, -0.24, 0.06);
-      thigh.rotation.x = -0.25;
-      thigh.castShadow = true;
-
-      const knee = new THREE.Group();
-      knee.position.set(0, -0.46, 0.12);
-      const kneeCap = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.14, 10), jointMat);
-      kneeCap.rotation.z = Math.PI / 2;
-      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.36, 4, 8), frameMat);
-      shin.position.set(0, -0.22, -0.08);
-      shin.rotation.x = 0.22;
-      shin.castShadow = true;
-      const foot = new THREE.Mesh(
-        makeBeveledPlate([[-0.1, 0.14], [0.1, 0.14], [0.14, -0.16], [-0.14, -0.16]], 0.08, 0.02),
-        plateMat,
-      );
-      foot.rotation.x = Math.PI / 2;
-      foot.position.set(0, -0.44, -0.02);
-
-      knee.add(kneeCap, shin, foot);
-      hip.add(hipSphere, thigh, knee);
-      rigRoot.add(hip);
-      return { hip, knee };
-    };
-    const lLeg = buildScoutLeg(-1);
-    const rLeg = buildScoutLeg(1);
-    leftHip = lLeg.hip;
-    leftKnee = lLeg.knee;
-    rightHip = rLeg.hip;
-    rightKnee = rLeg.knee;
-
-    // Articulated arms with rifle on right arm
-    leftShoulder = new THREE.Group();
-    leftShoulder.position.set(-0.4, 0.5, 0);
-    const lPauld = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), plateMat);
-    lPauld.scale.set(1.15, 0.85, 1.2);
-    const lUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.24, 4, 8), frameMat);
-    lUpper.position.set(0, -0.16, 0);
-    leftElbow = new THREE.Group();
-    leftElbow.position.set(0, -0.32, 0);
-    const lFore = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.22, 4, 8), plateMat);
-    lFore.position.set(0, -0.08, 0.12);
-    lFore.rotation.x = Math.PI / 2.4;
-    leftElbow.add(lFore);
-    leftShoulder.add(lPauld, lUpper, leftElbow);
-
-    rightShoulder = new THREE.Group();
-    rightShoulder.position.set(0.4, 0.5, 0);
-    const rPauld = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), plateMat);
-    rPauld.scale.set(1.15, 0.85, 1.2);
-    const rUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.24, 4, 8), frameMat);
-    rUpper.position.set(0, -0.16, 0);
-    rightElbow = new THREE.Group();
-    rightElbow.position.set(0, -0.32, 0);
-    const gunBody = new THREE.Mesh(
-      makeBeveledPlate([[-0.05, 0.06], [0.05, 0.06], [0.05, -0.06], [-0.05, -0.06]], 0.52, 0.015),
-      frameMat,
-    );
-    gunBody.position.set(0, 0, 0.24);
-    const barrel = new THREE.Mesh(
-      makeLathePart([[0.032, 0], [0.045, 0.18], [0.03, 0.32]], 10),
-      telegraphMaterial,
-    );
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.01, 0.35);
-    muzzlePoint.position.set(0, 0.01, 0.72);
-    rightElbow.add(gunBody, barrel, muzzlePoint);
-    rightShoulder.add(rPauld, rUpper, rightElbow);
-    spine.add(leftShoulder, rightShoulder);
-
-    tagHit(torso, false);
-    tagHit(pelvis, false);
-    tagHit(helmet, true);
-    tagHit(visor, true);
-    tagHit(core, true);
-    hitMeshes.push(torso, pelvis, helmet, visor, core);
-    hpBarY = 2.45;
-  } else if (type === 'assault') {
-    // Heavy beveled armored mech walker (Juggernaut)
-    const pelvis = new THREE.Mesh(
-      makeBeveledPlate([[-0.38, 0.16], [0.38, 0.16], [0.28, -0.16], [-0.28, -0.16]], 0.42, 0.05),
-      frameMat,
-    );
-    pelvis.position.y = 1.08;
-    pelvis.castShadow = true;
-    rigRoot.add(pelvis);
-
-    spine.position.set(0, 1.2, 0);
-    rigRoot.add(spine);
-
-    const torsoGeo = makeBeveledPlate(
-      [[-0.58, 0.46], [0.58, 0.46], [0.68, 0.12], [0.42, -0.32], [-0.42, -0.32], [-0.68, 0.12]],
-      0.56,
-      0.08,
-    );
-    const torso = new THREE.Mesh(torsoGeo, plateMat);
-    torso.position.y = 0.44;
-    torso.castShadow = true;
-
-    const chestGuard = new THREE.Mesh(
-      makeBeveledPlate([[-0.36, 0.24], [0.36, 0.24], [0.26, -0.18], [-0.26, -0.18]], 0.16, 0.04),
-      frameMat,
-    );
-    chestGuard.position.set(0, 0.46, 0.34);
-
-    const coreRing = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.04, 8, 18), jointMat);
-    coreRing.position.set(0, 0.48, 0.42);
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 14), coreMaterial);
-    core.position.set(0, 0.48, 0.42);
-    const coreGlow = makeGlowSprite(0xff2e54, 0.72, 0.85);
-    coreGlow.position.set(0, 0.48, 0.5);
-
-    // Armored cowl head
-    head.position.set(0, 0.96, 0.06);
-    const helm = new THREE.Mesh(
-      makeLathePart([[0.08, 0], [0.24, 0.06], [0.28, 0.16], [0.2, 0.28], [0, 0.32]], 12),
-      plateMat,
-    );
-    helm.scale.set(1.15, 0.92, 1.15);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.075, 0.08), accentMat);
-    visor.position.set(0, 0.14, 0.24);
-    head.add(helm, visor);
-
-    spine.add(torso, chestGuard, coreRing, core, coreGlow, head);
-
-    // Heavy hydraulic legs
-    const buildHeavyLeg = (side: -1 | 1) => {
-      const hip = new THREE.Group();
-      hip.position.set(side * 0.36, 1.04, 0);
-      const thigh = new THREE.Mesh(
-        makeBeveledPlate([[-0.16, 0.22], [0.16, 0.22], [0.13, -0.26], [-0.13, -0.26]], 0.24, 0.04),
-        plateMat,
-      );
-      thigh.position.y = -0.24;
-      thigh.castShadow = true;
-
-      const knee = new THREE.Group();
-      knee.position.set(0, -0.5, 0.04);
-      const shield = new THREE.Mesh(
-        makeBeveledPlate([[-0.17, 0.14], [0.17, 0.14], [0.12, -0.14], [-0.12, -0.14]], 0.14, 0.03),
-        accentMat,
-      );
-      shield.position.set(0, 0.02, 0.14);
-      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.34, 4, 8), frameMat);
-      shin.position.set(0, -0.24, -0.02);
-      const foot = new THREE.Mesh(
-        makeBeveledPlate([[-0.18, 0.2], [0.18, 0.2], [0.22, -0.24], [-0.22, -0.24]], 0.14, 0.03),
-        plateMat,
-      );
-      foot.rotation.x = Math.PI / 2;
-      foot.position.set(0, -0.48, 0.06);
-      knee.add(shield, shin, foot);
-      hip.add(thigh, knee);
-      rigRoot.add(hip);
-      return { hip, knee };
-    };
-    const lLeg = buildHeavyLeg(-1);
-    const rLeg = buildHeavyLeg(1);
-    leftHip = lLeg.hip;
-    leftKnee = lLeg.knee;
-    rightHip = rLeg.hip;
-    rightKnee = rLeg.knee;
-
-    // Twin heavy shoulder pauldrons & twin rotary forearm cannons
-    const buildCannonArm = (side: -1 | 1) => {
-      const shoulder = new THREE.Group();
-      shoulder.position.set(side * 0.72, 0.62, 0);
-      const pauldron = new THREE.Mesh(
-        makeBeveledPlate([[-0.22, 0.22], [0.22, 0.22], [0.3, -0.14], [-0.26, -0.14]], 0.42, 0.05),
-        plateMat,
-      );
-      pauldron.position.y = 0.1;
-      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.26, 4, 8), frameMat);
-      upper.position.y = -0.18;
-      const cable = new THREE.Mesh(
-        makeHydraulicTube([[side * -0.1, 0.22, -0.16], [0, 0.02, -0.26], [0, -0.24, -0.1]], 0.03),
-        jointMat,
-      );
-
-      const elbow = new THREE.Group();
-      elbow.position.set(0, -0.36, 0.08);
-      const housing = new THREE.Mesh(
-        makeBeveledPlate([[-0.14, 0.14], [0.14, 0.14], [0.14, -0.14], [-0.14, -0.14]], 0.56, 0.03),
-        frameMat,
-      );
-      housing.position.set(0, 0, 0.24);
-      const rotary = new THREE.Group();
-      rotary.position.set(0, 0, 0.58);
-      for (let i = 0; i < 3; i++) {
-        const a = (i * Math.PI * 2) / 3;
-        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.54, 8), jointMat);
-        b.rotation.x = Math.PI / 2;
-        b.position.set(Math.cos(a) * 0.065, Math.sin(a) * 0.065, 0);
-        rotary.add(b);
-      }
-      const tip = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.022, 6, 14), telegraphMaterial);
-      tip.position.set(0, 0, 0.85);
-      rotaryBarrels.push(rotary);
-      elbow.add(housing, rotary, tip);
-      shoulder.add(pauldron, upper, cable, elbow);
-      spine.add(shoulder);
-      return { shoulder, elbow };
-    };
-    const lArm = buildCannonArm(-1);
-    const rArm = buildCannonArm(1);
-    leftShoulder = lArm.shoulder;
-    leftElbow = lArm.elbow;
-    rightShoulder = rArm.shoulder;
-    rightElbow = rArm.elbow;
-
-    muzzlePoint.position.set(0.72, 0.26, 0.92);
-    spine.add(muzzlePoint);
-
-    tagHit(torso, false);
-    tagHit(pelvis, false);
-    tagHit(helm, true);
-    tagHit(core, true);
-    hitMeshes.push(torso, pelvis, helm, core, chestGuard);
-    hpBarY = 2.95;
-  } else if (type === 'drone') {
+  if (type === 'drone') {
     // Sculpted aero-combat drone (Valkyrie) with ducted fan turbines & swept wings
     baseY = 2.6;
     shadow.position.y = -baseY + 0.025;
@@ -677,155 +370,207 @@ export function createEnemyModel(type: EnemyType): EnemyMeshBundle {
     hitMeshes.push(hull, wingL, wingR, eye);
     hpBarY = 1.05;
   } else {
-    // Boss Mech — Titan Dreadnought (massive sculpted articulated war machine)
-    const pelvis = new THREE.Mesh(
-      makeBeveledPlate([[-0.82, 0.28], [0.82, 0.28], [0.62, -0.26], [-0.62, -0.26]], 0.78, 0.08),
-      frameMat,
-    );
-    pelvis.position.y = 1.85;
+    // ---- Infantry soldiers: scout = light infantry, assault = heavy infantry, boss = juggernaut ----
+    const isBoss = type === 'boss';
+    const isHeavy = type === 'assault';
+    const k = isBoss ? 2.05 : isHeavy ? 1.08 : 1.0;
+    rigRoot.scale.setScalar(k);
+
+    const fabricMat = new THREE.MeshStandardMaterial({
+      color: isBoss ? 0x23262a : isHeavy ? 0x4a4033 : 0x4d5b3a,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    const vestMat = new THREE.MeshStandardMaterial({
+      color: isBoss ? 0x15171a : isHeavy ? 0x2b2f34 : 0x2f3a28,
+      roughness: 0.8,
+      metalness: 0.05,
+    });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xc79a7c, roughness: 0.85, metalness: 0 });
+    const helmetMat = new THREE.MeshStandardMaterial({
+      color: isBoss ? 0x1b1d20 : isHeavy ? 0x39424b : 0x44513a,
+      roughness: 0.6,
+      metalness: 0.1,
+    });
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.9, metalness: 0.05 });
+    const gearMat = new THREE.MeshStandardMaterial({ color: 0x1c1f23, roughness: 0.45, metalness: 0.7 });
+    const gogglesMat = new THREE.MeshStandardMaterial({ color: 0x0b0f12, roughness: 0.1, metalness: 0.6 });
+    bodyMaterials.push(fabricMat, vestMat, skinMat, helmetMat, bootMat, gearMat);
+
+    // cylinder whose axis runs along Z
+    const cylZ = (r1: number, r2: number, len: number, seg = 10) => {
+      const g = new THREE.CylinderGeometry(r1, r2, len, seg);
+      g.rotateX(Math.PI / 2);
+      return g;
+    };
+
+    // Pelvis, spine and torso with plate-carrier vest
+    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.2, 0.22), fabricMat);
+    pelvis.position.y = 0.95;
     pelvis.castShadow = true;
     rigRoot.add(pelvis);
 
-    spine.position.set(0, 2.15, 0);
+    spine.position.set(0, 1.02, 0);
     rigRoot.add(spine);
 
-    const carapaceGeo = makeBeveledPlate(
-      [[-1.25, 0.95], [1.25, 0.95], [1.48, 0.22], [0.95, -0.58], [-0.95, -0.58], [-1.48, 0.22]],
-      1.15,
-      0.14,
-    );
-    const torso = new THREE.Mesh(carapaceGeo, plateMat);
-    torso.position.y = 0.85;
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.5, 0.24), fabricMat);
+    torso.position.y = 0.28;
     torso.castShadow = true;
+    const vest = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.42, 0.29), vestMat);
+    vest.position.y = 0.3;
+    vest.castShadow = true;
+    const frontPlate = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.3, 0.03), gearMat);
+    frontPlate.position.set(0, 0.34, 0.155);
+    const backPlate = frontPlate.clone();
+    backPlate.position.z = -0.155;
+    spine.add(torso, vest, frontPlate, backPlate);
+    for (let i = -1; i <= 1; i++) {
+      const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.1, 0.05), vestMat);
+      pouch.position.set(i * 0.12, 0.13, 0.17);
+      spine.add(pouch);
+    }
+    if (isHeavy || isBoss) {
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.38, 0.16), gearMat);
+      pack.position.set(0, 0.34, -0.24);
+      spine.add(pack);
+      for (const side of [-1, 1]) {
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.07, 0.22), vestMat);
+        pad.position.set(side * 0.27, 0.56, 0);
+        spine.add(pad);
+      }
+    }
 
-    const coreRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.085, 10, 24), jointMat);
-    coreRing.position.set(0, 0.88, 0.72);
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.36, 18, 16), coreMaterial);
-    core.position.set(0, 0.88, 0.72);
-    const coreGlow = makeGlowSprite(0xff2e54, 1.55, 0.95);
-    coreGlow.position.set(0, 0.88, 0.95);
+    // Neck + head with combat helmet and goggles
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.1, 10), skinMat);
+    neck.position.set(0, 0.58, 0.01);
+    spine.add(neck);
 
-    // Shoulder Missile Pods
-    [-1.12, 1.12].forEach((mx) => {
-      const pod = new THREE.Mesh(
-        makeBeveledPlate([[-0.38, 0.3], [0.38, 0.3], [0.42, -0.26], [-0.42, -0.26]], 0.56, 0.06),
-        frameMat,
-      );
-      pod.position.set(mx, 1.92, -0.1);
-      const podGlow = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.14, 0.08), accentMat);
-      podGlow.position.set(mx, 1.96, 0.2);
-      spine.add(pod, podGlow);
-    });
-
-    head.position.set(0, 1.92, 0.22);
-    const helm = new THREE.Mesh(
-      makeLathePart([[0.18, 0], [0.42, 0.1], [0.48, 0.28], [0.34, 0.48], [0, 0.56]], 14),
-      plateMat,
+    head.position.set(0, 0.7, 0.02);
+    const face = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 12), skinMat);
+    face.scale.set(0.95, 1.1, 1.0);
+    face.castShadow = true;
+    const helmet = new THREE.Mesh(
+      new THREE.SphereGeometry(0.125, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      helmetMat,
     );
-    helm.scale.set(1.2, 0.95, 1.25);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.12, 0.1), coreMaterial);
-    visor.position.set(0, 0.26, 0.45);
-    head.add(helm, visor);
+    helmet.position.y = 0.025;
+    helmet.scale.set(1.02, 1.0, 1.12);
+    helmet.castShadow = true;
+    const goggles = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.045, 0.05), gogglesMat);
+    goggles.position.set(0, 0.025, 0.095);
+    head.add(face, helmet, goggles);
+    if (isBoss) {
+      const visorMat = new THREE.MeshStandardMaterial({
+        color: 0x220000,
+        emissive: 0xff2e54,
+        emissiveIntensity: 1.4,
+        roughness: 0.3,
+      });
+      const slit = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.02, 0.02), visorMat);
+      slit.position.set(0, 0.03, 0.122);
+      head.add(slit);
+    }
+    spine.add(head);
 
-    spine.add(torso, coreRing, core, coreGlow, head);
-
-    const buildTitanLeg = (side: -1 | 1) => {
+    // Legs: thigh -> knee -> shin -> boot
+    const buildLeg = (side: -1 | 1) => {
       const hip = new THREE.Group();
-      hip.position.set(side * 0.72, 1.72, 0);
-      const thigh = new THREE.Mesh(
-        makeBeveledPlate([[-0.32, 0.44], [0.32, 0.44], [0.26, -0.44], [-0.26, -0.44]], 0.48, 0.07),
-        plateMat,
-      );
-      thigh.position.y = -0.42;
+      hip.position.set(side * 0.1, 0.92, 0);
+      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.32, 4, 8), fabricMat);
+      thigh.position.y = -0.22;
+      thigh.castShadow = true;
       const knee = new THREE.Group();
-      knee.position.set(0, -0.88, 0.08);
-      const guard = new THREE.Mesh(
-        makeBeveledPlate([[-0.32, 0.26], [0.32, 0.26], [0.2, -0.26], [-0.2, -0.26]], 0.24, 0.05),
-        accentMat,
-      );
-      guard.position.set(0, 0.05, 0.28);
-      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.58, 6, 10), frameMat);
-      shin.position.set(0, -0.42, -0.04);
-      const foot = new THREE.Mesh(
-        makeBeveledPlate([[-0.36, 0.42], [0.36, 0.42], [0.46, -0.44], [-0.46, -0.44]], 0.24, 0.05),
-        plateMat,
-      );
-      foot.rotation.x = Math.PI / 2;
-      foot.position.set(0, -0.82, 0.14);
-      knee.add(guard, shin, foot);
+      knee.position.set(0, -0.44, 0);
+      const kneePad = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 0.06), gearMat);
+      kneePad.position.set(0, 0, 0.07);
+      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.3, 4, 8), fabricMat);
+      shin.position.y = -0.2;
+      shin.castShadow = true;
+      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.27), bootMat);
+      boot.position.set(0, -0.4, 0.05);
+      knee.add(kneePad, shin, boot);
       hip.add(thigh, knee);
       rigRoot.add(hip);
+      tagHit(thigh, false);
+      tagHit(shin, false);
+      hitMeshes.push(thigh, shin);
       return { hip, knee };
     };
-    const lLeg = buildTitanLeg(-1);
-    const rLeg = buildTitanLeg(1);
+    const lLeg = buildLeg(-1);
+    const rLeg = buildLeg(1);
     leftHip = lLeg.hip;
     leftKnee = lLeg.knee;
     rightHip = rLeg.hip;
     rightKnee = rLeg.knee;
 
-    const buildTitanArm = (side: -1 | 1) => {
+    // Arms holding a rifle (right arm carries the weapon, left arm supports the handguard)
+    const buildArm = (side: -1 | 1) => {
       const shoulder = new THREE.Group();
-      shoulder.position.set(side * 1.62, 1.12, 0);
-      const pauldron = new THREE.Mesh(
-        makeBeveledPlate([[-0.44, 0.46], [0.44, 0.46], [0.58, -0.28], [-0.46, -0.28]], 0.88, 0.08),
-        plateMat,
-      );
-      pauldron.position.y = 0.22;
+      shoulder.position.set(side * 0.26, 0.5, 0);
+      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.2, 4, 8), fabricMat);
+      upper.position.y = -0.15;
+      upper.castShadow = true;
       const elbow = new THREE.Group();
-      elbow.position.set(0, -0.52, 0.12);
-      const housing = new THREE.Mesh(
-        makeBeveledPlate([[-0.28, 0.28], [0.28, 0.28], [0.28, -0.28], [-0.28, -0.28]], 1.05, 0.05),
-        frameMat,
-      );
-      housing.position.set(0, 0, 0.45);
-      const rotary = new THREE.Group();
-      rotary.position.set(0, 0, 1.15);
-      for (let i = 0; i < 4; i++) {
-        const a = (i * Math.PI * 2) / 4;
-        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 1.18, 10), jointMat);
-        b.rotation.x = Math.PI / 2;
-        b.position.set(Math.cos(a) * 0.14, Math.sin(a) * 0.14, 0);
-        rotary.add(b);
-      }
-      const tip = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.04, 8, 16), telegraphMaterial);
-      tip.position.set(0, 0, 1.72);
-      rotaryBarrels.push(rotary);
-      elbow.add(housing, rotary, tip);
-      shoulder.add(pauldron, elbow);
+      elbow.position.set(0, -0.3, 0);
+      const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.2, 4, 8), fabricMat);
+      fore.rotation.x = Math.PI / 2; // forearm points forward
+      fore.position.set(0, 0, 0.14);
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), gearMat);
+      hand.position.set(0, 0, 0.29);
+      elbow.add(fore, hand);
+      shoulder.add(upper, elbow);
       spine.add(shoulder);
       return { shoulder, elbow };
     };
-    const lArm = buildTitanArm(-1);
-    const rArm = buildTitanArm(1);
+    const lArm = buildArm(-1);
+    const rArm = buildArm(1);
     leftShoulder = lArm.shoulder;
     leftElbow = lArm.elbow;
+    leftElbow.rotation.y = 0.85; // reach across to the handguard
     rightShoulder = rArm.shoulder;
     rightElbow = rArm.elbow;
 
-    shieldMesh = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(2.95, 2),
-      new THREE.MeshBasicMaterial({
-        color: 0x00d4ff,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.44,
-      }),
-    );
-    shieldMesh.position.y = 2.65;
-    shieldMesh.visible = false;
-    group.add(shieldMesh);
+    const rifle = new THREE.Group();
+    rifle.position.set(-0.12, 0.03, 0);
+    const addGun = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, rx = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.rotation.x = rx;
+      rifle.add(m);
+      return m;
+    };
+    addGun(new THREE.BoxGeometry(0.05, 0.08, 0.34), gearMat, 0, 0.02, 0.25); // receiver
+    addGun(new THREE.BoxGeometry(0.055, 0.06, 0.2), bootMat, 0, 0.015, 0.52); // handguard
+    addGun(cylZ(0.011, 0.011, 0.18), gearMat, 0, 0.025, 0.72); // barrel
+    addGun(cylZ(0.017, 0.017, 0.04), gearMat, 0, 0.025, 0.82); // muzzle brake
+    addGun(new THREE.BoxGeometry(0.035, 0.14, 0.06), gearMat, 0, -0.1, 0.3, -0.15); // magazine
+    addGun(new THREE.BoxGeometry(0.04, 0.09, 0.18), bootMat, 0, 0.0, 0.04); // stock
+    addGun(new THREE.BoxGeometry(0.04, 0.045, 0.1), gearMat, 0, 0.075, 0.3); // optic
+    addGun(new THREE.BoxGeometry(0.025, 0.025, 0.05), telegraphMaterial, 0.04, 0.01, 0.55); // laser sight (pulses before firing)
+    if (isHeavy || isBoss) {
+      addGun(new THREE.BoxGeometry(0.09, 0.1, 0.1), gearMat, 0, -0.09, 0.4); // ammo box (machine gun)
+    }
+    muzzlePoint.position.set(0, 0.025, 0.86);
+    rifle.add(muzzlePoint);
+    rightElbow.add(rifle);
 
-    muzzlePoint.position.set(0, 0.6, 1.85);
-    spine.add(muzzlePoint);
+    if (isBoss) {
+      shieldMesh = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(2.6, 2),
+        new THREE.MeshBasicMaterial({ color: 0xdfeeff, wireframe: true, transparent: true, opacity: 0.3 }),
+      );
+      shieldMesh.position.y = 2.0;
+      shieldMesh.visible = false;
+      group.add(shieldMesh);
+    }
 
     tagHit(torso, false);
+    tagHit(vest, false);
     tagHit(pelvis, false);
-    tagHit(helm, true);
-    tagHit(core, true);
-    tagHit(visor, true);
-    hitMeshes.push(torso, pelvis, helm, core, visor);
-    hpBarY = 5.4;
+    tagHit(face, true);
+    tagHit(helmet, true);
+    hitMeshes.push(torso, vest, pelvis, face, helmet);
+    hpBarY = 2.2 * k;
   }
 
   const bar = makeHpBar(type === 'boss' ? 2.6 : 1.25, hpBarY);
@@ -1068,8 +813,8 @@ export function buildArenaData(arenaId: ArenaId): ArenaData {
   const wallHitMeshes: THREE.Object3D[] = [];
 
   const steelPbr = getArmorSet(
-    arenaId === 'garden' ? '#253833' : arenaId === 'yard' ? '#2b2d3c' : '#1b283d',
-    arenaId === 'yard' ? '#ff2e54' : '#00d4ff',
+    arenaId === 'garden' ? '#6c7a6c' : arenaId === 'yard' ? '#8a6a4a' : '#7a808a',
+    '#8a8f96',
   );
   const steelMat = new THREE.MeshStandardMaterial({
     map: steelPbr.map,
@@ -1080,7 +825,7 @@ export function buildArenaData(arenaId: ArenaId): ArenaData {
     roughness: 0.48,
   });
   const concreteMat = new THREE.MeshStandardMaterial({
-    color: arenaId === 'garden' ? 0x2a3b34 : 0x2a3140,
+    color: arenaId === 'garden' ? 0x8c8a82 : 0x9a9a98,
     roughness: 0.85,
     metalness: 0.18,
   });
@@ -1094,12 +839,12 @@ export function buildArenaData(arenaId: ArenaId): ArenaData {
     roughness: 0.55,
     metalness: 0.42,
   });
-  const accentHex = arenaId === 'yard' ? 0xff2e54 : 0x00d4ff;
+  const accentHex = 0xfff0cc; // warm lamp light instead of neon
   const glowMat = new THREE.MeshStandardMaterial({
     color: accentHex,
     emissive: accentHex,
-    emissiveIntensity: 1.5,
-    roughness: 0.2,
+    emissiveIntensity: 0.6,
+    roughness: 0.4,
   });
 
   // Tactical cover barriers placed strategically around the arena for BOTH player & enemy AI
@@ -1199,7 +944,7 @@ export function buildArenaData(arenaId: ArenaId): ArenaData {
     // Glowing overhead floodlight beams
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      const glow = makeGlowSprite(0x00d4ff, 4.5, 0.25);
+      const glow = makeGlowSprite(0xfff0cc, 4.5, 0.12);
       glow.position.set(Math.sin(a) * 14.1, 8.3, Math.cos(a) * 14.1);
       group.add(glow);
     }
@@ -1221,7 +966,7 @@ export function buildArenaData(arenaId: ArenaId): ArenaData {
     // Raised holographic central arena ring decal (zero z-fighting offset)
     const centerRing = new THREE.Mesh(
       new THREE.RingGeometry(3.8, 4.05, 48),
-      new THREE.MeshBasicMaterial({ color: 0x00d4ff, transparent: true, opacity: 0.45, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.12, side: THREE.DoubleSide }),
     );
     centerRing.rotation.x = -Math.PI / 2;
     centerRing.position.y = 0.02;
@@ -1229,7 +974,7 @@ export function buildArenaData(arenaId: ArenaId): ArenaData {
   } else if (arenaId === 'garden') {
     // Night Bio-Dome Garden with organic trees, glowing bio-pillars, and stone retaining walls
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.92, metalness: 0.05 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x164c38, roughness: 0.8, metalness: 0.08 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x3f7a3a, roughness: 0.8, metalness: 0.08 });
     const warmMat = new THREE.MeshStandardMaterial({ color: 0xffe4a0, emissive: 0xffc857, emissiveIntensity: 1.8 });
 
     for (let i = 0; i < 20; i++) {
@@ -1298,7 +1043,7 @@ export function buildArenaData(arenaId: ArenaId): ArenaData {
       const r = 25.5;
       const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.26, 11, 8), concreteMat);
       mast.position.set(Math.sin(a) * r, 5.5, Math.cos(a) * r);
-      const glow = makeGlowSprite(0xff2e54, 2.8, 0.65);
+      const glow = makeGlowSprite(0xfff0cc, 2.8, 0.25);
       glow.position.set(Math.sin(a) * r, 11.2, Math.cos(a) * r);
       group.add(mast, glow);
     }

@@ -508,7 +508,7 @@ export class LaserWarsEngine {
     floorMat.bumpMap = this.floorPbr.bumpMap;
     floorMat.roughnessMap = this.floorPbr.roughnessMap;
     floorMat.emissiveMap = this.floorPbr.emissiveMap;
-    floorMat.emissiveIntensity = arenaId === 'garden' ? 0.45 : 0.7;
+    floorMat.emissiveIntensity = 0;
     floorMat.needsUpdate = true;
 
     this.keyLight.color.setHex(cfg.keyLightColor);
