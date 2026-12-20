@@ -14,6 +14,7 @@ import {
   getLevelFromXp,
   getTodayDateKey,
   getUpgradeCost,
+  WEAPON_ORDER,
   WEAPONS,
 } from './data/gameData';
 import { LaserWarsEngine } from './game/LaserWarsEngine';
@@ -558,25 +559,32 @@ export default function App() {
     soundEngine.playWaveClear();
     updateSave((prev) => {
       const nextUnlocked = [...prev.unlockedWeapons, wid];
-      const hasAll = nextUnlocked.length >= 4;
+      const hasAll = nextUnlocked.length >= WEAPON_ORDER.length;
+      const bonus = hasAll && !prev.achievements.includes('arsenal') ? 500 : 0;
       const nextAch =
         hasAll && !prev.achievements.includes('arsenal')
           ? [...prev.achievements, 'arsenal']
           : prev.achievements;
-      return {
+      const next: SaveData = {
         ...prev,
-        credits: prev.credits - w.cost + (hasAll && !prev.achievements.includes('arsenal') ? 250 : 0),
+        credits: prev.credits - w.cost + bonus,
         unlockedWeapons: nextUnlocked,
         selectedWeapon: wid,
         achievements: nextAch,
       };
+      engineRef.current?.syncInventory(next.unlockedWeapons, next.upgrades, wid);
+      return next;
     });
   };
 
   const handleEquipWeapon = (wid: WeaponId) => {
     if (!saveRef.current.unlockedWeapons.includes(wid)) return;
     soundEngine.playClick();
-    updateSave((prev) => ({ ...prev, selectedWeapon: wid }));
+    updateSave((prev) => {
+      const next: SaveData = { ...prev, selectedWeapon: wid };
+      engineRef.current?.syncInventory(next.unlockedWeapons, next.upgrades, wid);
+      return next;
+    });
   };
 
   const handleUpgradeWeapon = (wid: WeaponId, stat: 'damage' | 'fireRate' | 'mag') => {
@@ -586,17 +594,21 @@ export default function App() {
     const cost = getUpgradeCost(wid, stat, currentLvl);
     if (saveRef.current.credits < cost) return;
     soundEngine.playReload();
-    updateSave((prev) => ({
-      ...prev,
-      credits: prev.credits - cost,
-      upgrades: {
-        ...prev.upgrades,
-        [wid]: {
-          ...prev.upgrades[wid],
-          [key]: currentLvl + 1,
+    updateSave((prev) => {
+      const next: SaveData = {
+        ...prev,
+        credits: prev.credits - cost,
+        upgrades: {
+          ...prev.upgrades,
+          [wid]: {
+            ...prev.upgrades[wid],
+            [key]: currentLvl + 1,
+          },
         },
-      },
-    }));
+      };
+      engineRef.current?.syncInventory(next.unlockedWeapons, next.upgrades);
+      return next;
+    });
   };
 
   const handleSelectArenaPref = (arenaId: ArenaId) => {

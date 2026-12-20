@@ -2,17 +2,30 @@ import { LeaderboardEntry, SaveData, WeaponId } from '../types/game';
 
 const STORAGE_KEY = 'laser_wars_ar_save_v1';
 
+const VALID_WEAPON_IDS = new Set<WeaponId>([
+  'laser',
+  'shotgun',
+  'ion',
+  'plasma',
+  'electric',
+  'rocket',
+  'boss',
+]);
+
 export function createDefaultSave(): SaveData {
   return {
-    credits: 200,
+    credits: 600,
     xp: 0,
     unlockedWeapons: ['laser'],
     selectedWeapon: 'laser',
     upgrades: {
       laser: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+      shotgun: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+      ion: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
       plasma: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
       electric: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
-      sniper: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+      rocket: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+      boss: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
     },
     campaignUnlockedStage: 1,
     completedStages: [],
@@ -39,20 +52,54 @@ export function loadSave(): SaveData {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return createDefaultSave();
-    const parsed = JSON.parse(raw) as Partial<SaveData>;
+    const parsed = JSON.parse(raw) as Omit<
+      Partial<SaveData>,
+      'unlockedWeapons' | 'selectedWeapon'
+    > & {
+      unlockedWeapons?: string[];
+      selectedWeapon?: string;
+    };
     const defaults = createDefaultSave();
+
+    const mappedUnlocked = Array.isArray(parsed.unlockedWeapons)
+      ? Array.from(
+          new Set(
+            parsed.unlockedWeapons
+              .map((w) => (w === 'sniper' ? 'ion' : w))
+              .filter((w): w is WeaponId => VALID_WEAPON_IDS.has(w as WeaponId)),
+          ),
+        )
+      : defaults.unlockedWeapons;
+
+    const unlockedWeapons: WeaponId[] =
+      mappedUnlocked.length > 0 ? mappedUnlocked : defaults.unlockedWeapons;
+
+    const rawSelected = parsed.selectedWeapon === 'sniper' ? 'ion' : parsed.selectedWeapon;
+    const selectedWeapon: WeaponId =
+      rawSelected && unlockedWeapons.includes(rawSelected as WeaponId)
+        ? (rawSelected as WeaponId)
+        : unlockedWeapons[0];
+
+    const mergedUpgrades = { ...defaults.upgrades };
+    if (parsed.upgrades) {
+      for (const id of VALID_WEAPON_IDS) {
+        const up = parsed.upgrades[id];
+        if (up) {
+          mergedUpgrades[id] = {
+            damageLevel: Math.max(0, Math.min(3, Number(up.damageLevel) || 0)),
+            fireRateLevel: Math.max(0, Math.min(3, Number(up.fireRateLevel) || 0)),
+            magLevel: Math.max(0, Math.min(3, Number(up.magLevel) || 0)),
+          };
+        }
+      }
+    }
+
     return {
       ...defaults,
       ...parsed,
-      unlockedWeapons: Array.isArray(parsed.unlockedWeapons) && parsed.unlockedWeapons.length > 0
-        ? (parsed.unlockedWeapons.filter((w): w is WeaponId =>
-            w === 'laser' || w === 'plasma' || w === 'electric' || w === 'sniper'
-          ))
-        : defaults.unlockedWeapons,
-      upgrades: {
-        ...defaults.upgrades,
-        ...(parsed.upgrades ?? {}),
-      },
+      unlockedWeapons,
+      selectedWeapon,
+      upgrades: mergedUpgrades,
       settings: {
         ...defaults.settings,
         ...(parsed.settings ?? {}),

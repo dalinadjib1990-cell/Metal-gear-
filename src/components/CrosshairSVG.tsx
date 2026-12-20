@@ -49,14 +49,37 @@ export function CrosshairSVG({
                 transform="rotate(-90 40 40)"
               />
             </>
-          ) : weaponId === 'sniper' ? (
+          ) : weaponId === 'boss' ? (
             <>
-              <circle cx="40" cy="40" r="22" fill="none" stroke={color} strokeWidth="1.5" opacity="0.85" />
-              <line x1="10" y1="40" x2="32" y2="40" stroke={color} strokeWidth="1.6" />
-              <line x1="48" y1="40" x2="70" y2="40" stroke={color} strokeWidth="1.6" />
-              <line x1="40" y1="10" x2="40" y2="32" stroke={color} strokeWidth="1.6" />
-              <line x1="40" y1="48" x2="40" y2="70" stroke={color} strokeWidth="1.6" />
-              <circle cx="40" cy="40" r="2.2" fill={locked ? '#FF2E54' : '#ffffff'} />
+              <circle cx="40" cy="40" r="22" fill="none" stroke={color} strokeWidth="1.8" opacity="0.9" />
+              <circle cx="40" cy="40" r="10" fill="none" stroke={color} strokeWidth="1.2" strokeDasharray="4 4" />
+              <line x1="8" y1="40" x2="26" y2="40" stroke={color} strokeWidth="2" />
+              <line x1="54" y1="40" x2="72" y2="40" stroke={color} strokeWidth="2" />
+              <line x1="40" y1="8" x2="40" y2="26" stroke={color} strokeWidth="2" />
+              <line x1="40" y1="54" x2="40" y2="72" stroke={color} strokeWidth="2" />
+              <circle cx="40" cy="40" r="2.6" fill={locked ? '#FF2E54' : '#FFFFFF'} />
+            </>
+          ) : weaponId === 'shotgun' ? (
+            <>
+              <path d="M20 26 A22 22 0 0 0 20 54" fill="none" stroke={color} strokeWidth="2.4" />
+              <path d="M60 26 A22 22 0 0 1 60 54" fill="none" stroke={color} strokeWidth="2.4" />
+              <circle cx="40" cy="40" r="2.4" fill={locked ? '#FF2E54' : '#FFFFFF'} />
+            </>
+          ) : weaponId === 'rocket' ? (
+            <>
+              <rect x="24" y="24" width="32" height="32" rx="4" fill="none" stroke={color} strokeWidth="1.8" strokeDasharray="10 6" />
+              <line x1="40" y1="14" x2="40" y2="26" stroke={color} strokeWidth="2" />
+              <line x1="40" y1="54" x2="40" y2="66" stroke={color} strokeWidth="2" />
+              <circle cx="40" cy="40" r="3" fill={color} />
+            </>
+          ) : weaponId === 'ion' ? (
+            <>
+              <circle cx="40" cy="40" r="16" fill="none" stroke={color} strokeWidth="1.6" opacity="0.85" />
+              <line x1="12" y1="40" x2="29" y2="40" stroke={color} strokeWidth="1.8" />
+              <line x1="51" y1="40" x2="68" y2="40" stroke={color} strokeWidth="1.8" />
+              <line x1="40" y1="12" x2="40" y2="29" stroke={color} strokeWidth="1.8" />
+              <line x1="40" y1="51" x2="40" y2="68" stroke={color} strokeWidth="1.8" />
+              <circle cx="40" cy="40" r="2.2" fill={locked ? '#FF2E54' : '#FFFFFF'} />
             </>
           ) : weaponId === 'plasma' ? (
             <>

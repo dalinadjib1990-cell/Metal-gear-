@@ -1,4 +1,4 @@
-export type WeaponId = 'laser' | 'plasma' | 'electric' | 'sniper';
+export type WeaponId = 'laser' | 'shotgun' | 'ion' | 'plasma' | 'electric' | 'rocket' | 'boss';
 
 export type EnemyType = 'scout' | 'assault' | 'drone' | 'boss';
 
@@ -56,6 +56,9 @@ export interface WeaponConfig {
   nameAr: string;
   nameEn: string;
   roleAr: string;
+  typeAr: string;
+  glbUrl: string;
+  previewUrl: string;
   cost: number;
   damage: number;
   fireRate: number; // shots per second
@@ -63,6 +66,8 @@ export interface WeaponConfig {
   reloadTime: number; // seconds
   energyPerShot: number;
   range: number;
+  pellets: number;
+  spread: number; // radians cone half-angle
   splashRadius: number;
   chainCount: number;
   piercing: boolean;
@@ -84,6 +89,8 @@ export interface ComputedWeaponStats {
   reloadTime: number;
   energyPerShot: number;
   range: number;
+  pellets: number;
+  spread: number;
   splashRadius: number;
   chainCount: number;
   piercing: boolean;

@@ -6,6 +6,7 @@ import {
   computeWeaponStats,
   ENEMY_CONFIG,
   getDailyChallenge,
+  WEAPON_ORDER,
   WEAPONS,
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
@@ -29,10 +30,10 @@ import {
   buildArenaData,
   CoverNode,
   createEnemyModel,
-  createWeaponViewModel,
   EnemyMeshBundle,
   WeaponViewBundle,
 } from './models';
+import { disposeWeaponLoader, loadFpsWeaponBundle } from './weaponLoader';
 import { createArenaFloorPbr, FloorPbrSet } from './textures';
 
 type EnemyAiState = 'advance' | 'seek_cover' | 'in_cover' | 'peek_shoot' | 'flank' | 'dying';
@@ -235,13 +236,16 @@ export class LaserWarsEngine {
   private unlockedWeapons: WeaponId[] = ['laser'];
   private upgrades: Record<WeaponId, WeaponUpgradeState> = {
     laser: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+    shotgun: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+    ion: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
     plasma: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
     electric: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
-    sniper: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+    rocket: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+    boss: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
   };
   private weaponViews = new Map<WeaponId, WeaponViewBundle>();
   private currentWeaponView: WeaponViewBundle | null = null;
-  private ammo = 20;
+  private ammo = 22;
   private fireCooldown = 0;
   private isReloading = false;
   private reloadTimer = 0;
@@ -469,14 +473,8 @@ export class LaserWarsEngine {
     this.xrReticle.visible = false;
     this.scene.add(this.xrReticle);
 
-    // Prebuild all 4 sculpted FPS weapon viewmodels
-    (['laser', 'plasma', 'electric', 'sniper'] as WeaponId[]).forEach((wid) => {
-      const view = createWeaponViewModel(wid);
-      view.group.visible = false;
-      this.weaponPivot.add(view.group);
-      this.weaponViews.set(wid, view);
-    });
-    this.equipWeaponVisual('laser');
+    // Load all 7 real GLB weapons from fps-weapons-pack-v1.0.0 via GLTFLoader + KTX2Loader
+    this.loadAllRealWeapons();
 
     this.applyArena('room');
     this.setupTitleShowcase();
@@ -1105,7 +1103,14 @@ export class LaserWarsEngine {
     const start = new THREE.Vector3(Math.random() > 0.5 ? 2.4 : -2.4, 1.45, 5.2);
     const target = new THREE.Vector3(end[0], end[1], end[2]);
     const colorHex = new THREE.Color(colorStr).getHex();
-    const radius = weaponId === 'plasma' ? 0.085 : weaponId === 'sniper' ? 0.055 : 0.035;
+    const radius =
+      weaponId === 'rocket' || weaponId === 'boss'
+        ? 0.095
+        : weaponId === 'plasma'
+          ? 0.085
+          : weaponId === 'ion'
+            ? 0.055
+            : 0.035;
     this.spawnMovingBolt(start, target, colorHex, radius, 0.14);
   }
 
@@ -1187,6 +1192,51 @@ export class LaserWarsEngine {
         // Ignore
       }
     }
+  }
+
+  private loadAllRealWeapons(): void {
+    for (const wid of WEAPON_ORDER) {
+      loadFpsWeaponBundle(this.renderer, wid)
+        .then((bundle) => {
+          if (this.isDisposed) return;
+          const prev = this.weaponViews.get(wid);
+          if (prev) {
+            this.weaponPivot.remove(prev.group);
+          }
+          bundle.group.visible = wid === this.weaponId;
+          this.weaponPivot.add(bundle.group);
+          this.weaponViews.set(wid, bundle);
+          if (wid === this.weaponId) {
+            this.currentWeaponView = bundle;
+          }
+        })
+        .catch((err) => {
+          console.error(`[LaserWarsEngine] Failed to load real GLB weapon "${wid}":`, err);
+        });
+    }
+  }
+
+  public syncInventory(
+    unlockedWeapons: WeaponId[],
+    upgrades: Record<WeaponId, WeaponUpgradeState>,
+    equipId?: WeaponId,
+  ): void {
+    this.unlockedWeapons = unlockedWeapons.slice();
+    this.upgrades = upgrades;
+    if (equipId && unlockedWeapons.includes(equipId)) {
+      this.weaponId = equipId;
+      this.pendingWeaponId = null;
+      this.weaponSwitchPhase = 'none';
+      this.equipWeaponVisual(equipId);
+      const stats = computeWeaponStats(equipId, this.upgrades[equipId]);
+      this.ammo = stats.magSize;
+      this.isReloading = false;
+      this.reloadTimer = 0;
+    } else if (!this.unlockedWeapons.includes(this.weaponId) && this.unlockedWeapons.length > 0) {
+      this.weaponId = this.unlockedWeapons[0];
+      this.equipWeaponVisual(this.weaponId);
+    }
+    this.emitHud();
   }
 
   private equipWeaponVisual(wid: WeaponId): void {
@@ -1403,17 +1453,30 @@ export class LaserWarsEngine {
     // Multi-axis spring kick impulse tailored per gun (Light War feel!)
     const aimScale = this.isAiming ? 0.58 : 1;
     const kickMult =
-      this.weaponId === 'sniper' ? 2.45 : this.weaponId === 'plasma' ? 1.95 : this.weaponId === 'electric' ? 1.05 : 1.25;
+      this.weaponId === 'boss'
+        ? 2.65
+        : this.weaponId === 'rocket'
+          ? 2.45
+          : this.weaponId === 'shotgun'
+            ? 2.15
+            : this.weaponId === 'plasma'
+              ? 1.85
+              : this.weaponId === 'ion'
+                ? 1.45
+                : this.weaponId === 'electric'
+                  ? 1.1
+                  : 1.2;
     this.recoilVelZ += stats.recoil * 18 * kickMult * aimScale;
     this.recoilVelPitch += stats.recoil * 26 * kickMult * aimScale;
     this.recoilVelYaw += (Math.random() - 0.5) * stats.recoil * 12 * kickMult * aimScale;
-    this.recoilVelRoll += (Math.random() > 0.5 ? 1 : -1) * stats.recoil * 14 * aimScale;
-    this.shakeIntensity = Math.max(this.shakeIntensity, stats.recoil * 1.85 * aimScale);
+    this.recoilVelRoll += (Math.random() > 0.5 ? 1 : -1) * stats.recoil * 14 * kickMult * aimScale;
+    this.shakeIntensity = Math.max(this.shakeIntensity, stats.recoil * 1.9 * aimScale);
 
     // Subtle crisp tactile vibration on Android phones
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      if (this.weaponId === 'sniper') navigator.vibrate([55, 20, 30]);
-      else if (this.weaponId === 'plasma') navigator.vibrate([38, 16, 20]);
+      if (this.weaponId === 'boss' || this.weaponId === 'rocket') navigator.vibrate([58, 22, 34]);
+      else if (this.weaponId === 'shotgun') navigator.vibrate([44, 18, 22]);
+      else if (this.weaponId === 'plasma') navigator.vibrate([36, 15, 20]);
       else if (this.weaponId === 'electric') navigator.vibrate(14);
       else navigator.vibrate(20);
     }
@@ -1421,10 +1484,20 @@ export class LaserWarsEngine {
     if (this.currentWeaponView) {
       this.currentWeaponView.flashSprite.visible = true;
       this.currentWeaponView.flashSprite.material.rotation = Math.random() * Math.PI * 2;
-      this.currentWeaponView.muzzleLight.intensity = 7.2;
+      this.currentWeaponView.muzzleLight.intensity =
+        this.weaponId === 'boss' || this.weaponId === 'rocket' ? 10.5 : 7.5;
     }
 
-    soundEngine.playWeaponFire(this.weaponId);
+    // Preserve Claude's exact synthesized audio engine without modifying soundEngine.ts
+    const soundWeaponId: WeaponId =
+      this.weaponId === 'laser'
+        ? 'laser'
+        : this.weaponId === 'electric' || this.weaponId === 'ion'
+          ? 'electric'
+          : this.weaponId === 'plasma' || this.weaponId === 'shotgun'
+            ? 'plasma'
+            : 'boss';
+    soundEngine.playWeaponFire(soundWeaponId);
 
     const muzzleWorld = _vec3A;
     if (this.currentWeaponView) {
@@ -1434,15 +1507,10 @@ export class LaserWarsEngine {
       muzzleWorld.copy(this.camera.position);
     }
 
-    // Raycast against BOTH walls (real cover occlusion in virtual mode) and live enemy 3D meshes
+    // Gather live targets once for all pellets
     const inAr = this.cameraActive || this.arTrackingMode === 'webxr';
     const activeCam = this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera;
-    const aimNdc = this.customRayActive ? this.lastAimNdc : _centerNdc;
-    this.raycaster.setFromCamera(aimNdc, activeCam);
-    const wallHits = !inAr
-      ? this.raycaster.intersectObjects(this.wallHitMeshes, true)
-      : [];
-    const maxHitDist = wallHits.length > 0 ? Math.min(stats.range, wallHits[0].distance) : stats.range;
+    const baseAimNdc = this.customRayActive ? this.lastAimNdc : _centerNdc;
 
     const liveHitMeshes: THREE.Object3D[] = [];
     const meshToEnemy = new Map<THREE.Object3D, ActiveEnemy>();
@@ -1454,7 +1522,6 @@ export class LaserWarsEngine {
       }
     }
 
-    // In Firebase Team vs Team mode, also raycast against opposing team players!
     const teamHitMeshes: THREE.Object3D[] = [];
     if (this.mode === 'team_pvp' && this.teamRoom && this.teamPlayerId) {
       const myTeam = this.teamRoom.players[this.teamPlayerId]?.team;
@@ -1464,81 +1531,205 @@ export class LaserWarsEngine {
       }
     }
 
-    const hits = this.raycaster.intersectObjects([...liveHitMeshes, ...teamHitMeshes], false);
-    const hitEnemyList: Array<{ enemy: ActiveEnemy; point: THREE.Vector3; isCrit: boolean }> = [];
-    let hitTeamPlayer: { id: string; point: THREE.Vector3; isCrit: boolean } | null = null;
+    const allTargetMeshes = [...liveHitMeshes, ...teamHitMeshes];
+    const pelletCount = Math.max(1, stats.pellets);
+    const spreadScale = this.isAiming ? 0.65 : 1;
+    let anyHit = false;
+    let anyEnemyHit = false;
 
-    if (hits.length > 0) {
-      const seen = new Set<number>();
-      for (const h of hits) {
-        if (h.distance > maxHitDist + 0.15) continue;
-        const tpId = h.object.userData.teamPlayerId as string | undefined;
-        if (tpId) {
-          hitTeamPlayer = {
-            id: tpId,
+    const boltRadius =
+      this.weaponId === 'boss'
+        ? 0.13
+        : this.weaponId === 'rocket'
+          ? 0.14
+          : this.weaponId === 'plasma'
+            ? 0.11
+            : this.weaponId === 'ion'
+              ? 0.068
+              : this.weaponId === 'electric'
+                ? 0.052
+                : this.weaponId === 'shotgun'
+                  ? 0.028
+                  : 0.042;
+    const boltLife =
+      this.weaponId === 'boss' || this.weaponId === 'rocket'
+        ? 0.22
+        : this.weaponId === 'ion'
+          ? 0.16
+          : 0.11;
+
+    for (let pelletIdx = 0; pelletIdx < pelletCount; pelletIdx += 1) {
+      const jitterNdc =
+        pelletCount > 1 && pelletIdx > 0
+          ? new THREE.Vector2(
+              baseAimNdc.x + (Math.random() - 0.5) * 2 * stats.spread * spreadScale * 1.4,
+              baseAimNdc.y + (Math.random() - 0.5) * 2 * stats.spread * spreadScale * 1.4,
+            )
+          : baseAimNdc;
+
+      this.raycaster.setFromCamera(jitterNdc, activeCam);
+      const wallHits = !inAr
+        ? this.raycaster.intersectObjects(this.wallHitMeshes, true)
+        : [];
+      const maxHitDist = wallHits.length > 0 ? Math.min(stats.range, wallHits[0].distance) : stats.range;
+
+      const hits = this.raycaster.intersectObjects(allTargetMeshes, false);
+      const hitEnemyList: Array<{ enemy: ActiveEnemy; point: THREE.Vector3; isCrit: boolean }> = [];
+      let hitTeamPlayer: { id: string; point: THREE.Vector3; isCrit: boolean } | null = null;
+
+      if (hits.length > 0) {
+        const seen = new Set<number>();
+        for (const h of hits) {
+          if (h.distance > maxHitDist + 0.15) continue;
+          const tpId = h.object.userData.teamPlayerId as string | undefined;
+          if (tpId) {
+            hitTeamPlayer = {
+              id: tpId,
+              point: h.point.clone(),
+              isCrit: Boolean(h.object.userData.isCrit),
+            };
+            break;
+          }
+          const enemy = meshToEnemy.get(h.object);
+          if (!enemy || seen.has(enemy.id)) continue;
+          seen.add(enemy.id);
+          hitEnemyList.push({
+            enemy,
             point: h.point.clone(),
             isCrit: Boolean(h.object.userData.isCrit),
-          };
-          break;
+          });
+          if (!stats.piercing) break;
         }
-        const enemy = meshToEnemy.get(h.object);
-        if (!enemy || seen.has(enemy.id)) continue;
-        seen.add(enemy.id);
-        hitEnemyList.push({
-          enemy,
-          point: h.point.clone(),
-          isCrit: Boolean(h.object.userData.isCrit),
-        });
-        if (!stats.piercing) break;
+        if (pelletIdx === 0) {
+          if (hitTeamPlayer) {
+            this.lastRayHitType = hitTeamPlayer.isCrit ? 'mesh_crit' : 'mesh_hit';
+            this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
+          } else if (hitEnemyList.length > 0) {
+            this.lastRayHitType = hitEnemyList[0].isCrit ? 'mesh_crit' : 'mesh_hit';
+            this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
+          } else {
+            this.lastRayHitType = 'miss';
+            this.lastRayHitDist = null;
+          }
+        }
+      } else if (pelletIdx === 0 && !inAr && wallHits.length === 0 && pelletCount === 1) {
+        // Soft cone aim assist ONLY in non-AR virtual desktop mode; AR uses strict 3D mesh collision
+        const camDir = _vec3B;
+        activeCam.getWorldDirection(camDir);
+        let bestEnemy: ActiveEnemy | null = null;
+        let bestAngle = 0.045;
+        for (const enemy of this.enemies) {
+          if (enemy.dead || enemy.aiState === 'dying') continue;
+          const ePos = _vec3C;
+          enemy.bundle.group.getWorldPosition(ePos);
+          ePos.y += enemy.type === 'boss' ? 2.6 : enemy.type === 'drone' ? 0 : 1.35;
+          const toE = ePos.sub(activeCam.position);
+          const dist = toE.length();
+          if (dist > stats.range) continue;
+          toE.normalize();
+          const angle = Math.acos(Math.max(-1, Math.min(1, toE.dot(camDir))));
+          if (angle < bestAngle) {
+            bestAngle = angle;
+            bestEnemy = enemy;
+          }
+        }
+        if (bestEnemy) {
+          const pt = bestEnemy.bundle.group.getWorldPosition(new THREE.Vector3());
+          pt.y += bestEnemy.type === 'boss' ? 2.6 : bestEnemy.type === 'drone' ? 0 : 1.35;
+          hitEnemyList.push({ enemy: bestEnemy, point: pt, isCrit: false });
+          this.lastRayHitType = 'mesh_hit';
+          this.lastRayHitDist = Number(activeCam.position.distanceTo(pt).toFixed(2));
+        } else {
+          this.lastRayHitType = 'miss';
+          this.lastRayHitDist = null;
+        }
+      } else if (pelletIdx === 0) {
+        this.lastRayHitType = 'miss';
+        this.lastRayHitDist = null;
       }
+
+      const shotDir = _vec3B.copy(this.raycaster.ray.direction);
+      let beamEnd = this.raycaster.ray.origin
+        .clone()
+        .add(shotDir.multiplyScalar(maxHitDist));
+
       if (hitTeamPlayer) {
-        this.lastRayHitType = hitTeamPlayer.isCrit ? 'mesh_crit' : 'mesh_hit';
-        this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
+        beamEnd = hitTeamPlayer.point.clone();
+        anyHit = true;
+        const dmg = hitTeamPlayer.isCrit ? Math.round(stats.damage * 1.6) : stats.damage;
+        this.spawnBurst(hitTeamPlayer.point, cfg.colorHex, hitTeamPlayer.isCrit ? 12 : 7);
+        this.hitMarker = hitTeamPlayer.isCrit ? 'crit' : 'hit';
+        this.hitMarkerSeq += 1;
+        soundEngine.playHit(hitTeamPlayer.isCrit);
+        this.callbacks.onTeamHit?.(hitTeamPlayer.id, dmg);
       } else if (hitEnemyList.length > 0) {
-        this.lastRayHitType = hitEnemyList[0].isCrit ? 'mesh_crit' : 'mesh_hit';
-        this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
-      } else {
-        this.lastRayHitType = 'miss';
-        this.lastRayHitDist = null;
-      }
-    } else if (!inAr && wallHits.length === 0) {
-      // Soft cone aim assist ONLY in non-AR virtual desktop mode; AR uses 100% strict 3D mesh collision!
-      const camDir = _vec3B;
-      activeCam.getWorldDirection(camDir);
-      let bestEnemy: ActiveEnemy | null = null;
-      let bestAngle = 0.045;
-      for (const enemy of this.enemies) {
-        if (enemy.dead || enemy.aiState === 'dying') continue;
-        const ePos = _vec3C;
-        enemy.bundle.group.getWorldPosition(ePos);
-        ePos.y += enemy.type === 'boss' ? 2.6 : enemy.type === 'drone' ? 0 : 1.35;
-        const toE = ePos.sub(activeCam.position);
-        const dist = toE.length();
-        if (dist > stats.range) continue;
-        toE.normalize();
-        const angle = Math.acos(Math.max(-1, Math.min(1, toE.dot(camDir))));
-        if (angle < bestAngle) {
-          bestAngle = angle;
-          bestEnemy = enemy;
+        beamEnd = hitEnemyList[hitEnemyList.length - 1].point.clone();
+        anyHit = true;
+        anyEnemyHit = true;
+
+        for (const entry of hitEnemyList) {
+          const dmg = entry.isCrit ? Math.round(stats.damage * 1.9) : stats.damage;
+          this.damageEnemy(entry.enemy, dmg, entry.isCrit, false, true);
+          this.spawnBurst(entry.point, cfg.colorHex, entry.isCrit ? 14 : 8);
+
+          if (stats.chainCount > 0) {
+            this.triggerChainLightning(
+              entry.enemy,
+              entry.point,
+              Math.round(stats.damage * 0.58),
+              stats.chainCount,
+              cfg.colorHex,
+            );
+          }
+          if (stats.splashRadius > 0) {
+            this.spawnShockRing(entry.point, cfg.colorHex, stats.splashRadius * 1.25, 0.4);
+            soundEngine.playExplosion(this.weaponId === 'boss' || this.weaponId === 'rocket');
+            for (const other of this.enemies) {
+              if (other.dead || other.aiState === 'dying' || other.id === entry.enemy.id) continue;
+              if (other.bundle.group.position.distanceTo(entry.point) <= stats.splashRadius) {
+                this.damageEnemy(other, Math.round(stats.damage * 0.58), false, true, false);
+              }
+            }
+          }
+        }
+      } else if (wallHits.length > 0) {
+        beamEnd = wallHits[0].point.clone();
+        this.spawnBurst(beamEnd, 0xffe4b5, pelletCount > 1 ? 3 : 6);
+        if (stats.splashRadius > 0) {
+          this.spawnShockRing(beamEnd, cfg.colorHex, stats.splashRadius * 1.15, 0.36);
+          soundEngine.playExplosion(this.weaponId === 'boss' || this.weaponId === 'rocket');
+          for (const other of this.enemies) {
+            if (other.dead || other.aiState === 'dying') continue;
+            if (other.bundle.group.position.distanceTo(beamEnd) <= stats.splashRadius) {
+              this.damageEnemy(other, Math.round(stats.damage * 0.55), false, true, false);
+            }
+          }
         }
       }
-      if (bestEnemy) {
-        const pt = bestEnemy.bundle.group.getWorldPosition(new THREE.Vector3());
-        pt.y += bestEnemy.type === 'boss' ? 2.6 : bestEnemy.type === 'drone' ? 0 : 1.35;
-        hitEnemyList.push({ enemy: bestEnemy, point: pt, isCrit: false });
-        this.lastRayHitType = 'mesh_hit';
-        this.lastRayHitDist = Number(activeCam.position.distanceTo(pt).toFixed(2));
-      } else {
-        this.lastRayHitType = 'miss';
-        this.lastRayHitDist = null;
+
+      this.spawnMovingBolt(
+        muzzleWorld.clone(),
+        beamEnd,
+        cfg.colorHex,
+        boltRadius,
+        boltLife,
+      );
+
+      if (pelletIdx === 0 && this.mode === 'multiplayer') {
+        this.callbacks.onMpFire?.(this.weaponId, [
+          Number(beamEnd.x.toFixed(2)),
+          Number(beamEnd.y.toFixed(2)),
+          Number(beamEnd.z.toFixed(2)),
+        ]);
       }
-    } else {
-      this.lastRayHitType = 'miss';
-      this.lastRayHitDist = null;
     }
 
-    // Trigger dodge reaction for near misses (world-space accurate for WebXR anchors)
-    if (hitEnemyList.length === 0) {
+    if (anyHit) {
+      this.shotsHit += 1;
+    }
+
+    // Trigger dodge reaction for near misses
+    if (!anyEnemyHit) {
       const camDir = _vec3B;
       activeCam.getWorldDirection(camDir);
       for (const enemy of this.enemies) {
@@ -1550,66 +1741,6 @@ export class LaserWarsEngine {
           this.triggerEnemyDodge(enemy);
         }
       }
-    }
-
-    const shotDir = _vec3B.copy(this.raycaster.ray.direction);
-    let beamEnd = this.raycaster.ray.origin
-      .clone()
-      .add(shotDir.multiplyScalar(maxHitDist));
-
-    if (hitTeamPlayer) {
-      beamEnd = hitTeamPlayer.point.clone();
-      this.shotsHit += 1;
-      const dmg = hitTeamPlayer.isCrit ? Math.round(stats.damage * 1.6) : stats.damage;
-      this.spawnBurst(hitTeamPlayer.point, cfg.colorHex, hitTeamPlayer.isCrit ? 14 : 9);
-      this.hitMarker = hitTeamPlayer.isCrit ? 'crit' : 'hit';
-      this.hitMarkerSeq += 1;
-      soundEngine.playHit(hitTeamPlayer.isCrit);
-      this.callbacks.onTeamHit?.(hitTeamPlayer.id, dmg);
-    } else if (hitEnemyList.length > 0) {
-      beamEnd = hitEnemyList[hitEnemyList.length - 1].point.clone();
-      this.shotsHit += 1;
-
-      for (const entry of hitEnemyList) {
-        const dmg = entry.isCrit ? Math.round(stats.damage * 1.9) : stats.damage;
-        this.damageEnemy(entry.enemy, dmg, entry.isCrit, false, true);
-        this.spawnBurst(entry.point, cfg.colorHex, entry.isCrit ? 14 : 8);
-
-        if (stats.chainCount > 0) {
-          this.triggerChainLightning(entry.enemy, entry.point, Math.round(stats.damage * 0.58), stats.chainCount, cfg.colorHex);
-        }
-        if (stats.splashRadius > 0) {
-          this.spawnShockRing(entry.point, cfg.colorHex, stats.splashRadius * 1.25, 0.35);
-          for (const other of this.enemies) {
-            if (other.dead || other.aiState === 'dying' || other.id === entry.enemy.id) continue;
-            if (other.bundle.group.position.distanceTo(entry.point) <= stats.splashRadius) {
-              this.damageEnemy(other, Math.round(stats.damage * 0.55), false, true, false);
-            }
-          }
-        }
-      }
-    } else if (wallHits.length > 0) {
-      beamEnd = wallHits[0].point.clone();
-      // Sparks ricocheting off concrete/metal cover!
-      this.spawnBurst(beamEnd, 0xffe4b5, 6);
-    }
-
-    const boltRadius =
-      this.weaponId === 'plasma' ? 0.11 : this.weaponId === 'sniper' ? 0.068 : this.weaponId === 'electric' ? 0.05 : 0.04;
-    this.spawnMovingBolt(
-      muzzleWorld.clone(),
-      beamEnd,
-      cfg.colorHex,
-      boltRadius,
-      this.weaponId === 'sniper' ? 0.19 : 0.11,
-    );
-
-    if (this.mode === 'multiplayer') {
-      this.callbacks.onMpFire?.(this.weaponId, [
-        Number(beamEnd.x.toFixed(2)),
-        Number(beamEnd.y.toFixed(2)),
-        Number(beamEnd.z.toFixed(2)),
-      ]);
     }
 
     if (this.ammo === 0) {
@@ -2839,14 +2970,11 @@ export class LaserWarsEngine {
       this.triggerReload();
     } else if (e.code === 'KeyE' || e.code === 'KeyQ') {
       this.triggerEmp();
-    } else if (e.code === 'Digit1') {
-      this.equipWeapon('laser');
-    } else if (e.code === 'Digit2') {
-      this.equipWeapon('plasma');
-    } else if (e.code === 'Digit3') {
-      this.equipWeapon('electric');
-    } else if (e.code === 'Digit4') {
-      this.equipWeapon('sniper');
+    } else if (e.code.startsWith('Digit')) {
+      const idx = Number(e.code.slice(5)) - 1;
+      if (idx >= 0 && idx < WEAPON_ORDER.length) {
+        this.equipWeapon(WEAPON_ORDER[idx]);
+      }
     }
   };
 
@@ -2993,6 +3121,7 @@ export class LaserWarsEngine {
     canvas.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.clearCombatEntities();
+    disposeWeaponLoader(this.renderer);
     this.floorPbr?.dispose();
     this.envTexture?.dispose();
     this.particleGeo.dispose();

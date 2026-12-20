@@ -10,7 +10,7 @@ const __dirname = path.dirname(__filename);
 
 type ArenaId = 'room' | 'garden' | 'yard';
 type EnemyType = 'scout' | 'assault' | 'drone' | 'boss';
-type WeaponId = 'laser' | 'plasma' | 'electric' | 'sniper';
+type WeaponId = 'laser' | 'shotgun' | 'ion' | 'plasma' | 'electric' | 'rocket' | 'boss';
 
 interface MpPlayer {
   id: string;
@@ -64,7 +64,15 @@ const ENEMY_STATS: Record<EnemyType, { hp: number; speed: number; score: number;
 };
 
 const VALID_ARENAS = new Set<ArenaId>(['room', 'garden', 'yard']);
-const VALID_WEAPONS = new Set<WeaponId>(['laser', 'plasma', 'electric', 'sniper']);
+const VALID_WEAPONS = new Set<WeaponId>([
+  'laser',
+  'shotgun',
+  'ion',
+  'plasma',
+  'electric',
+  'rocket',
+  'boss',
+]);
 
 const rooms = new Map<string, Room>();
 

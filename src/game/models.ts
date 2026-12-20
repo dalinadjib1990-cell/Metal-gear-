@@ -740,7 +740,7 @@ export function createWeaponViewModel(weaponId: WeaponId): WeaponViewBundle {
 
   // Warm powder-flash instead of a coloured energy glow
   const flashColor = 0xffb55a;
-  const flashSprite = makeGlowSprite(flashColor, weaponId === 'sniper' ? 0.5 : weaponId === 'plasma' ? 0.55 : 0.34, 0.95);
+  const flashSprite = makeGlowSprite(flashColor, weaponId === 'boss' || weaponId === 'rocket' ? 0.5 : weaponId === 'plasma' ? 0.55 : 0.34, 0.95);
   flashSprite.position.copy(muzzleLocal);
   flashSprite.visible = false;
 

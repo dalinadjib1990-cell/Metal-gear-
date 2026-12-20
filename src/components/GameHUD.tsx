@@ -524,8 +524,8 @@ export function GameHUD({
         </div>
         </div>
 
-        {/* Bottom-Center: Compact Weapon Switcher */}
-        <div className="pointer-events-auto hidden md:flex items-center gap-1.5 hud-panel px-2 py-1.5">
+        {/* Bottom-Center: Compact Weapon Switcher (unlocked only can be clicked) */}
+        <div className="pointer-events-auto hidden md:flex items-center gap-1 hud-panel px-1.5 py-1 max-w-[46vw] overflow-x-auto">
           {WEAPON_ORDER.map((wid, idx) => {
             const w = WEAPONS[wid];
             const owned = unlockedWeapons.includes(wid);
@@ -536,11 +536,11 @@ export function GameHUD({
                 type="button"
                 disabled={!owned}
                 onClick={() => onSelectWeapon(wid)}
-                className={`px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'text-[#050912]'
+                    ? 'text-[#050912] cursor-pointer'
                     : owned
-                      ? 'text-slate-200 hover:bg-white/10'
+                      ? 'text-slate-200 hover:bg-white/10 cursor-pointer'
                       : 'text-slate-600 cursor-not-allowed'
                 }`}
                 style={active ? { backgroundColor: w.color } : undefined}
