@@ -1,5 +1,7 @@
 export type WeaponId = 'laser' | 'shotgun' | 'ion' | 'plasma' | 'electric' | 'rocket' | 'boss';
 
+export type LoadoutMode = 'scifi' | 'realistic';
+
 export type EnemyType = 'scout' | 'assault' | 'drone' | 'boss';
 
 export type GameMode = 'campaign' | 'survival' | 'daily' | 'multiplayer' | 'team_pvp';
@@ -162,6 +164,11 @@ export interface SaveData {
   unlockedWeapons: WeaponId[];
   selectedWeapon: WeaponId;
   upgrades: Record<WeaponId, WeaponUpgradeState>;
+  // Separate Realistic Armory (Quaternius Ultimate Gun Pack OBJ/MTL) inventory
+  activeLoadout: LoadoutMode;
+  unlockedRealistic: string[];
+  selectedRealistic: string;
+  realisticUpgrades: Record<string, WeaponUpgradeState>;
   campaignUnlockedStage: number; // 1..5
   completedStages: number[];
   dailyCompletedDate: string | null;
@@ -231,6 +238,10 @@ export interface HudSnapshot {
   empReady: boolean;
   empCooldown: number;
   weaponId: WeaponId;
+  activeLoadout: LoadoutMode;
+  realisticWeaponId: string;
+  activeWeaponNameAr: string;
+  activeWeaponColor: string;
   ammo: number;
   maxAmmo: number;
   isReloading: boolean;

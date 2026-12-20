@@ -1,5 +1,6 @@
 import { Camera, CameraOff, Crosshair, Layers, Shield, ShoppingBag, Users, Volume2, VolumeX, Zap } from 'lucide-react';
 import { getLevelFromXp, WEAPONS } from '../data/gameData';
+import { getRealisticWeapon } from '../data/realisticWeapons';
 import { SaveData } from '../types/game';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -35,7 +36,13 @@ export function TitleOverlay({
   onToggleMute,
 }: TitleOverlayProps) {
   const lvl = getLevelFromXp(save.xp);
-  const selectedWeapon = WEAPONS[save.selectedWeapon];
+  const isRealistic = save.activeLoadout === 'realistic';
+  const activeWeaponName = isRealistic
+    ? getRealisticWeapon(save.selectedRealistic).nameAr
+    : WEAPONS[save.selectedWeapon].nameAr;
+  const activeWeaponColor = isRealistic
+    ? getRealisticWeapon(save.selectedRealistic).color
+    : WEAPONS[save.selectedWeapon].color;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8 overflow-hidden">
@@ -61,10 +68,21 @@ export function TitleOverlay({
             className="w-10 h-10 rounded-lg border border-[#00D4FF]/60 object-cover shrink-0 shadow-[0_0_12px_rgba(0,212,255,0.28)]"
           />
           <div className="w-px h-7 bg-white/10" />
-          <div>
-            <div className="text-[11px] text-slate-400">المستوى</div>
+          <div className="min-w-[84px]">
+            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+              <span>المستوى</span>
+              <span className="font-mono-num text-[#00D4FF]/90">
+                {lvl.currentXp}/{lvl.nextLevelXp}
+              </span>
+            </div>
             <div className="font-mono-num text-lg font-bold text-[#00D4FF] leading-tight">
               LV {lvl.level}
+            </div>
+            <div className="h-1 bg-white/10 mt-0.5 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-l from-[#d4a359] to-[#00D4FF]"
+                style={{ width: `${Math.round(lvl.progress * 100)}%` }}
+              />
             </div>
           </div>
           <div className="w-px h-7 bg-white/10" />
@@ -238,8 +256,8 @@ export function TitleOverlay({
         {/* Honest capability status + concise controls hint */}
         <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-3 gap-y-1 text-xs text-slate-300">
           <span className="flex items-center gap-1">
-            <Zap className="w-3.5 h-3.5" style={{ color: selectedWeapon.color }} />
-            السلاح: {selectedWeapon.nameAr}
+            <Zap className="w-3.5 h-3.5" style={{ color: activeWeaponColor }} />
+            السلاح ({isRealistic ? 'واقعي' : 'خيال علمي'}): {activeWeaponName}
           </span>
           <span aria-hidden="true">·</span>
           <span>

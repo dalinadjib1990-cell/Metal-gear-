@@ -1,4 +1,5 @@
-import { LeaderboardEntry, SaveData, WeaponId } from '../types/game';
+import { LeaderboardEntry, LoadoutMode, SaveData, WeaponId, WeaponUpgradeState } from '../types/game';
+import { REALISTIC_WEAPON_MAP } from '../data/realisticWeapons';
 
 const STORAGE_KEY = 'laser_wars_ar_save_v1';
 
@@ -27,6 +28,12 @@ export function createDefaultSave(): SaveData {
       rocket: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
       boss: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
     },
+    activeLoadout: 'scifi',
+    unlockedRealistic: ['Pistol_1'],
+    selectedRealistic: 'Pistol_1',
+    realisticUpgrades: {
+      Pistol_1: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+    },
     campaignUnlockedStage: 1,
     completedStages: [],
     dailyCompletedDate: null,
@@ -54,10 +61,11 @@ export function loadSave(): SaveData {
     if (!raw) return createDefaultSave();
     const parsed = JSON.parse(raw) as Omit<
       Partial<SaveData>,
-      'unlockedWeapons' | 'selectedWeapon'
+      'unlockedWeapons' | 'selectedWeapon' | 'activeLoadout'
     > & {
       unlockedWeapons?: string[];
       selectedWeapon?: string;
+      activeLoadout?: string;
     };
     const defaults = createDefaultSave();
 
@@ -94,12 +102,48 @@ export function loadSave(): SaveData {
       }
     }
 
+    // Separate Realistic Armory persistence
+    const unlockedRealistic = Array.isArray(parsed.unlockedRealistic)
+      ? Array.from(
+          new Set(
+            parsed.unlockedRealistic.filter((id): id is string => Boolean(REALISTIC_WEAPON_MAP[id])),
+          ),
+        )
+      : defaults.unlockedRealistic;
+    if (!unlockedRealistic.includes('Pistol_1')) {
+      unlockedRealistic.unshift('Pistol_1');
+    }
+    const selectedRealistic =
+      parsed.selectedRealistic && unlockedRealistic.includes(parsed.selectedRealistic)
+        ? parsed.selectedRealistic
+        : unlockedRealistic[0];
+
+    const realisticUpgrades: Record<string, WeaponUpgradeState> = { ...defaults.realisticUpgrades };
+    if (parsed.realisticUpgrades && typeof parsed.realisticUpgrades === 'object') {
+      for (const [id, up] of Object.entries(parsed.realisticUpgrades)) {
+        if (REALISTIC_WEAPON_MAP[id] && up) {
+          realisticUpgrades[id] = {
+            damageLevel: Math.max(0, Math.min(3, Number(up.damageLevel) || 0)),
+            fireRateLevel: Math.max(0, Math.min(3, Number(up.fireRateLevel) || 0)),
+            magLevel: Math.max(0, Math.min(3, Number(up.magLevel) || 0)),
+          };
+        }
+      }
+    }
+
+    const activeLoadout: LoadoutMode =
+      parsed.activeLoadout === 'realistic' ? 'realistic' : 'scifi';
+
     return {
       ...defaults,
       ...parsed,
       unlockedWeapons,
       selectedWeapon,
       upgrades: mergedUpgrades,
+      activeLoadout,
+      unlockedRealistic,
+      selectedRealistic,
+      realisticUpgrades,
       settings: {
         ...defaults.settings,
         ...(parsed.settings ?? {}),

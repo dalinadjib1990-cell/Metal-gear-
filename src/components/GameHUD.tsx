@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowLeftRight, Camera, CameraOff, ClipboardCheck, Compass, Crosshair, Focus, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
 import { WEAPON_ORDER, WEAPONS } from '../data/gameData';
+import { getRealisticWeapon } from '../data/realisticWeapons';
 import { MpPlayerInfo } from '../net/multiplayerClient';
 import { HudSnapshot, WeaponId } from '../types/game';
 import { CrosshairSVG } from './CrosshairSVG';
@@ -8,6 +9,7 @@ import { CrosshairSVG } from './CrosshairSVG';
 interface GameHUDProps {
   hud: HudSnapshot;
   unlockedWeapons: WeaponId[];
+  unlockedRealistic: string[];
   muted: boolean;
   onFireStart: () => void;
   onFireEnd: () => void;
@@ -15,6 +17,7 @@ interface GameHUDProps {
   onReload: () => void;
   onEmp: () => void;
   onSelectWeapon: (wid: WeaponId) => void;
+  onSelectRealistic: (weaponId: string) => void;
   onCycleWeapon: () => void;
   onPause: () => void;
   onToggleMute: () => void;
@@ -32,6 +35,7 @@ interface GameHUDProps {
 export function GameHUD({
   hud,
   unlockedWeapons,
+  unlockedRealistic,
   muted,
   onFireStart,
   onFireEnd,
@@ -39,6 +43,7 @@ export function GameHUD({
   onReload,
   onEmp,
   onSelectWeapon,
+  onSelectRealistic,
   onCycleWeapon,
   onPause,
   onToggleMute,
@@ -86,7 +91,9 @@ export function GameHUD({
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
   const shieldPct = Math.max(0, Math.min(100, (hud.shield / hud.maxShield) * 100));
   const energyPct = Math.max(0, Math.min(100, (hud.energy / hud.maxEnergy) * 100));
-  const activeWeapon = WEAPONS[hud.weaponId];
+  const isRealistic = hud.activeLoadout === 'realistic';
+  const activeWeaponCount = isRealistic ? unlockedRealistic.length : unlockedWeapons.length;
+  const realisticStrip = unlockedRealistic.slice(0, 7);
   const waveText =
     hud.mode === 'survival' ? `الموجة ${hud.wave}` : `الموجة ${hud.wave} / ${hud.totalWaves}`;
 
@@ -524,56 +531,94 @@ export function GameHUD({
         </div>
         </div>
 
-        {/* Bottom-Center: Compact Weapon Switcher (unlocked only can be clicked) */}
+        {/* Bottom-Center: Compact Weapon Switcher (supports BOTH Sci-Fi and Realistic loadouts) */}
         <div className="pointer-events-auto hidden md:flex items-center gap-1 hud-panel px-1.5 py-1 max-w-[46vw] overflow-x-auto">
-          {WEAPON_ORDER.map((wid, idx) => {
-            const w = WEAPONS[wid];
-            const owned = unlockedWeapons.includes(wid);
-            const active = hud.weaponId === wid;
-            return (
-              <button
-                key={wid}
-                type="button"
-                disabled={!owned}
-                onClick={() => onSelectWeapon(wid)}
-                className={`px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'text-[#050912] cursor-pointer'
-                    : owned
-                      ? 'text-slate-200 hover:bg-white/10 cursor-pointer'
-                      : 'text-slate-600 cursor-not-allowed'
-                }`}
-                style={active ? { backgroundColor: w.color } : undefined}
-              >
-                {idx + 1}. {w.nameAr}
-              </button>
-            );
-          })}
+          {isRealistic
+            ? realisticStrip.map((rid, idx) => {
+                const rw = getRealisticWeapon(rid);
+                const active = hud.realisticWeaponId === rid;
+                return (
+                  <button
+                    key={rid}
+                    type="button"
+                    onClick={() => onSelectRealistic(rid)}
+                    className={`px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active ? 'text-[#0d120e]' : 'text-stone-200 hover:bg-white/10'
+                    }`}
+                    style={active ? { backgroundColor: rw.color } : undefined}
+                  >
+                    {idx + 1}. {rw.nameAr}
+                  </button>
+                );
+              })
+            : WEAPON_ORDER.map((wid, idx) => {
+                const w = WEAPONS[wid];
+                const owned = unlockedWeapons.includes(wid);
+                const active = hud.weaponId === wid;
+                return (
+                  <button
+                    key={wid}
+                    type="button"
+                    disabled={!owned}
+                    onClick={() => onSelectWeapon(wid)}
+                    className={`px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'text-[#050912] cursor-pointer'
+                        : owned
+                          ? 'text-slate-200 hover:bg-white/10 cursor-pointer'
+                          : 'text-slate-600 cursor-not-allowed'
+                    }`}
+                    style={active ? { backgroundColor: w.color } : undefined}
+                  >
+                    {idx + 1}. {w.nameAr}
+                  </button>
+                );
+              })}
         </div>
 
         {/* Bottom-Left (RTL end): Ammo + Action Triggers (FIRE / RELOAD / EMP) */}
         <div className="pointer-events-auto flex flex-col items-end gap-2">
           {/* Mobile weapon switcher strip */}
-          <div className="flex md:hidden items-center gap-1 hud-panel px-1.5 py-1">
-            {WEAPON_ORDER.filter((id) => unlockedWeapons.includes(id)).map((wid) => {
-              const w = WEAPONS[wid];
-              const active = hud.weaponId === wid;
-              return (
-                <button
-                  key={wid}
-                  type="button"
-                  onClick={() => onSelectWeapon(wid)}
-                  className="px-2 py-1 text-[11px] font-bold transition-colors"
-                  style={
-                    active
-                      ? { backgroundColor: w.color, color: '#050912' }
-                      : { color: '#cbd5e1' }
-                  }
-                >
-                  {w.nameEn.split(' ')[0]}
-                </button>
-              );
-            })}
+          <div className="flex md:hidden items-center gap-1 hud-panel px-1.5 py-1 max-w-[66vw] overflow-x-auto">
+            {isRealistic
+              ? realisticStrip.map((rid) => {
+                  const rw = getRealisticWeapon(rid);
+                  const active = hud.realisticWeaponId === rid;
+                  return (
+                    <button
+                      key={rid}
+                      type="button"
+                      onClick={() => onSelectRealistic(rid)}
+                      className="px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0"
+                      style={
+                        active
+                          ? { backgroundColor: rw.color, color: '#0d120e' }
+                          : { color: '#e5e7eb' }
+                      }
+                    >
+                      {rw.nameEn.split(' ')[0]}
+                    </button>
+                  );
+                })
+              : WEAPON_ORDER.filter((id) => unlockedWeapons.includes(id)).map((wid) => {
+                  const w = WEAPONS[wid];
+                  const active = hud.weaponId === wid;
+                  return (
+                    <button
+                      key={wid}
+                      type="button"
+                      onClick={() => onSelectWeapon(wid)}
+                      className="px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0"
+                      style={
+                        active
+                          ? { backgroundColor: w.color, color: '#050912' }
+                          : { color: '#cbd5e1' }
+                      }
+                    >
+                      {w.nameEn.split(' ')[0]}
+                    </button>
+                  );
+                })}
           </div>
 
           <div className="flex items-end gap-2">
@@ -593,7 +638,7 @@ export function GameHUD({
             </button>
 
             {/* Quick Weapon Swap Button */}
-            {unlockedWeapons.length > 1 && (
+            {activeWeaponCount > 1 && (
               <button
                 type="button"
                 onPointerDown={(e) => {
@@ -657,8 +702,10 @@ export function GameHUD({
               </span>
             </button>
           </div>
-          <div className="text-[10px] text-slate-300 hidden sm:block">
-            {activeWeapon.nameAr}
+          <div className="text-[10px] hidden sm:flex items-center gap-1.5" style={{ color: hud.activeWeaponColor }}>
+            <span>{isRealistic ? 'واقعي' : 'خيال علمي'}</span>
+            <span className="text-slate-500">·</span>
+            <span className="text-slate-200">{hud.activeWeaponNameAr}</span>
           </div>
         </div>
       </div>

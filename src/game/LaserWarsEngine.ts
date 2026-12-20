@@ -9,16 +9,19 @@ import {
   WEAPON_ORDER,
   WEAPONS,
 } from '../data/gameData';
+import { computeRealisticStats, getRealisticWeapon } from '../data/realisticWeapons';
 import { soundEngine } from '../audio/soundEngine';
 import { MpRoomState } from '../net/multiplayerClient';
 import {
   ArenaId,
   ArDiagnostics,
   ArTrackingMode,
+  ComputedWeaponStats,
   EnemyType,
   FloatingPopup,
   GameMode,
   HudSnapshot,
+  LoadoutMode,
   RadarBlip,
   TeamId,
   TeamRoomState,
@@ -34,6 +37,7 @@ import {
   WeaponViewBundle,
 } from './models';
 import { disposeWeaponLoader, loadFpsWeaponBundle } from './weaponLoader';
+import { disposeRealisticWeaponLoader, loadRealisticFpsBundle } from './realisticWeaponLoader';
 import { createArenaFloorPbr, FloorPbrSet } from './textures';
 
 type EnemyAiState = 'advance' | 'seek_cover' | 'in_cover' | 'peek_shoot' | 'flank' | 'dying';
@@ -137,6 +141,10 @@ export interface StartMatchOptions {
   weaponId: WeaponId;
   unlockedWeapons: WeaponId[];
   upgrades: Record<WeaponId, WeaponUpgradeState>;
+  activeLoadout?: LoadoutMode;
+  realisticWeaponId?: string;
+  unlockedRealistic?: string[];
+  realisticUpgrades?: Record<string, WeaponUpgradeState>;
   sensitivity: number;
 }
 
@@ -244,6 +252,17 @@ export class LaserWarsEngine {
     boss: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
   };
   private weaponViews = new Map<WeaponId, WeaponViewBundle>();
+
+  // Separate Realistic Armory (Quaternius OBJ+MTL) runtime state
+  private activeLoadout: LoadoutMode = 'scifi';
+  private realisticWeaponId = 'Pistol_1';
+  private unlockedRealistic: string[] = ['Pistol_1'];
+  private realisticUpgrades: Record<string, WeaponUpgradeState> = {
+    Pistol_1: { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+  };
+  private realisticWeaponViews = new Map<string, WeaponViewBundle>();
+  private realisticLoadingIds = new Set<string>();
+
   private currentWeaponView: WeaponViewBundle | null = null;
   private ammo = 22;
   private fireCooldown = 0;
@@ -272,6 +291,8 @@ export class LaserWarsEngine {
 
   // Smooth holster-swap-raise weapon switch animation
   private pendingWeaponId: WeaponId | null = null;
+  private pendingRealisticId: string | null = null;
+  private pendingLoadout: LoadoutMode | null = null;
   private weaponSwitchTimer = 0;
   private weaponSwitchPhase: 'none' | 'drop' | 'raise' = 'none';
 
@@ -871,6 +892,16 @@ export class LaserWarsEngine {
     this.upgrades = opts.upgrades;
     this.sensitivity = opts.sensitivity;
     this.weaponId = opts.weaponId;
+    if (opts.activeLoadout) this.activeLoadout = opts.activeLoadout;
+    if (opts.unlockedRealistic && opts.unlockedRealistic.length > 0) {
+      this.unlockedRealistic = opts.unlockedRealistic.slice();
+    }
+    if (opts.realisticWeaponId) {
+      this.realisticWeaponId = opts.realisticWeaponId;
+    }
+    if (opts.realisticUpgrades) {
+      this.realisticUpgrades = { ...opts.realisticUpgrades };
+    }
 
     this.applyArena(opts.arenaId);
 
@@ -942,6 +973,8 @@ export class LaserWarsEngine {
     this.gyroBaseGamma = null;
     this.weaponSwitchPhase = 'none';
     this.pendingWeaponId = null;
+    this.pendingRealisticId = null;
+    this.pendingLoadout = null;
     this.enemyInFov = false;
     this.fovThreatLevel = 0;
     this.camera.position.copy(this.playerPos);
@@ -949,8 +982,8 @@ export class LaserWarsEngine {
     this.weaponPivot.visible = true;
 
     this.weaponId = opts.weaponId;
-    this.equipWeaponVisual(opts.weaponId);
-    const startStats = computeWeaponStats(opts.weaponId, this.upgrades[opts.weaponId]);
+    this.equipActiveWeaponVisual();
+    const startStats = this.getActiveWeaponStats();
     this.ammo = startStats.magSize;
     this.phase = 'playing';
     if (opts.mode === 'campaign' || opts.mode === 'survival' || opts.mode === 'daily') {
@@ -1194,6 +1227,63 @@ export class LaserWarsEngine {
     }
   }
 
+  private getActiveWeaponStats(): ComputedWeaponStats {
+    if (this.activeLoadout === 'realistic') {
+      return computeRealisticStats(
+        this.realisticWeaponId,
+        this.realisticUpgrades[this.realisticWeaponId],
+      );
+    }
+    return computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
+  }
+
+  private getActiveWeaponColorHex(): number {
+    if (this.activeLoadout === 'realistic') {
+      return getRealisticWeapon(this.realisticWeaponId).colorHex;
+    }
+    return WEAPONS[this.weaponId].colorHex;
+  }
+
+  private getActiveWeaponColor(): string {
+    if (this.activeLoadout === 'realistic') {
+      return getRealisticWeapon(this.realisticWeaponId).color;
+    }
+    return WEAPONS[this.weaponId].color;
+  }
+
+  private getActiveWeaponNameAr(): string {
+    if (this.activeLoadout === 'realistic') {
+      return getRealisticWeapon(this.realisticWeaponId).nameAr;
+    }
+    return WEAPONS[this.weaponId].nameAr;
+  }
+
+  private ensureRealisticWeaponLoaded(id: string): void {
+    if (this.realisticWeaponViews.has(id) || this.realisticLoadingIds.has(id)) return;
+    this.realisticLoadingIds.add(id);
+    loadRealisticFpsBundle(this.renderer, id)
+      .then((bundle) => {
+        this.realisticLoadingIds.delete(id);
+        if (this.isDisposed) return;
+        const prev = this.realisticWeaponViews.get(id);
+        if (prev) {
+          this.weaponPivot.remove(prev.group);
+        }
+        const shouldShow =
+          this.activeLoadout === 'realistic' && this.realisticWeaponId === id;
+        bundle.group.visible = shouldShow;
+        this.weaponPivot.add(bundle.group);
+        this.realisticWeaponViews.set(id, bundle);
+        if (shouldShow) {
+          this.currentWeaponView = bundle;
+        }
+      })
+      .catch((err) => {
+        this.realisticLoadingIds.delete(id);
+        console.error(`[LaserWarsEngine] Failed to load realistic weapon "${id}":`, err);
+      });
+  }
+
   private loadAllRealWeapons(): void {
     for (const wid of WEAPON_ORDER) {
       loadFpsWeaponBundle(this.renderer, wid)
@@ -1203,10 +1293,11 @@ export class LaserWarsEngine {
           if (prev) {
             this.weaponPivot.remove(prev.group);
           }
-          bundle.group.visible = wid === this.weaponId;
+          const shouldShow = this.activeLoadout === 'scifi' && wid === this.weaponId;
+          bundle.group.visible = shouldShow;
           this.weaponPivot.add(bundle.group);
           this.weaponViews.set(wid, bundle);
-          if (wid === this.weaponId) {
+          if (shouldShow) {
             this.currentWeaponView = bundle;
           }
         })
@@ -1214,6 +1305,44 @@ export class LaserWarsEngine {
           console.error(`[LaserWarsEngine] Failed to load real GLB weapon "${wid}":`, err);
         });
     }
+    // Preload starter realistic weapon silently for fast switching
+    this.ensureRealisticWeaponLoaded(this.realisticWeaponId);
+  }
+
+  public syncLoadout(opts: {
+    activeLoadout: LoadoutMode;
+    unlockedWeapons: WeaponId[];
+    selectedWeapon: WeaponId;
+    upgrades: Record<WeaponId, WeaponUpgradeState>;
+    unlockedRealistic: string[];
+    selectedRealistic: string;
+    realisticUpgrades: Record<string, WeaponUpgradeState>;
+  }): void {
+    this.activeLoadout = opts.activeLoadout;
+    this.unlockedWeapons = opts.unlockedWeapons.slice();
+    this.upgrades = opts.upgrades;
+    this.weaponId = opts.unlockedWeapons.includes(opts.selectedWeapon)
+      ? opts.selectedWeapon
+      : opts.unlockedWeapons[0] ?? 'laser';
+
+    this.unlockedRealistic = opts.unlockedRealistic.length > 0
+      ? opts.unlockedRealistic.slice()
+      : ['Pistol_1'];
+    this.realisticWeaponId = this.unlockedRealistic.includes(opts.selectedRealistic)
+      ? opts.selectedRealistic
+      : this.unlockedRealistic[0];
+    this.realisticUpgrades = { ...opts.realisticUpgrades };
+
+    this.pendingWeaponId = null;
+    this.pendingRealisticId = null;
+    this.pendingLoadout = null;
+    this.weaponSwitchPhase = 'none';
+    this.isReloading = false;
+    this.reloadTimer = 0;
+
+    this.equipActiveWeaponVisual();
+    this.ammo = this.getActiveWeaponStats().magSize;
+    this.emitHud();
   }
 
   public syncInventory(
@@ -1224,33 +1353,65 @@ export class LaserWarsEngine {
     this.unlockedWeapons = unlockedWeapons.slice();
     this.upgrades = upgrades;
     if (equipId && unlockedWeapons.includes(equipId)) {
+      this.activeLoadout = 'scifi';
       this.weaponId = equipId;
       this.pendingWeaponId = null;
+      this.pendingRealisticId = null;
+      this.pendingLoadout = null;
       this.weaponSwitchPhase = 'none';
-      this.equipWeaponVisual(equipId);
-      const stats = computeWeaponStats(equipId, this.upgrades[equipId]);
+      this.equipActiveWeaponVisual();
+      const stats = this.getActiveWeaponStats();
       this.ammo = stats.magSize;
       this.isReloading = false;
       this.reloadTimer = 0;
     } else if (!this.unlockedWeapons.includes(this.weaponId) && this.unlockedWeapons.length > 0) {
       this.weaponId = this.unlockedWeapons[0];
-      this.equipWeaponVisual(this.weaponId);
+      this.equipActiveWeaponVisual();
     }
     this.emitHud();
   }
 
-  private equipWeaponVisual(wid: WeaponId): void {
+  private equipActiveWeaponVisual(): void {
+    const showSciFi = this.activeLoadout === 'scifi';
     this.weaponViews.forEach((v, id) => {
-      v.group.visible = id === wid;
+      v.group.visible = showSciFi && id === this.weaponId;
     });
-    this.currentWeaponView = this.weaponViews.get(wid) ?? null;
+    this.realisticWeaponViews.forEach((v, id) => {
+      v.group.visible = !showSciFi && id === this.realisticWeaponId;
+    });
+    if (showSciFi) {
+      this.currentWeaponView = this.weaponViews.get(this.weaponId) ?? null;
+    } else {
+      this.ensureRealisticWeaponLoaded(this.realisticWeaponId);
+      this.currentWeaponView = this.realisticWeaponViews.get(this.realisticWeaponId) ?? null;
+    }
   }
 
   public equipWeapon(wid: WeaponId): void {
     if (!this.unlockedWeapons.includes(wid)) return;
-    if (wid === this.weaponId && this.weaponSwitchPhase === 'none') return;
+    if (this.activeLoadout === 'scifi' && wid === this.weaponId && this.weaponSwitchPhase === 'none') return;
     // Start crisp holster-drop-swap-raise animation
+    this.pendingLoadout = 'scifi';
     this.pendingWeaponId = wid;
+    this.pendingRealisticId = null;
+    this.weaponSwitchPhase = 'drop';
+    this.weaponSwitchTimer = 0.14;
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.fireCooldown = 0.28;
+    soundEngine.playClick();
+    this.emitHud();
+  }
+
+  public equipRealisticWeapon(weaponId: string): void {
+    if (!this.unlockedRealistic.includes(weaponId)) return;
+    if (this.activeLoadout === 'realistic' && weaponId === this.realisticWeaponId && this.weaponSwitchPhase === 'none') {
+      return;
+    }
+    this.ensureRealisticWeaponLoaded(weaponId);
+    this.pendingLoadout = 'realistic';
+    this.pendingRealisticId = weaponId;
+    this.pendingWeaponId = null;
     this.weaponSwitchPhase = 'drop';
     this.weaponSwitchTimer = 0.14;
     this.isReloading = false;
@@ -1261,6 +1422,13 @@ export class LaserWarsEngine {
   }
 
   public cycleWeapon(dir: 1 | -1 = 1): void {
+    if (this.activeLoadout === 'realistic') {
+      if (this.unlockedRealistic.length <= 1) return;
+      const idx = Math.max(0, this.unlockedRealistic.indexOf(this.realisticWeaponId));
+      const next = (idx + dir + this.unlockedRealistic.length) % this.unlockedRealistic.length;
+      this.equipRealisticWeapon(this.unlockedRealistic[next]);
+      return;
+    }
     if (this.unlockedWeapons.length <= 1) return;
     const idx = this.unlockedWeapons.indexOf(this.weaponId);
     const next = (idx + dir + this.unlockedWeapons.length) % this.unlockedWeapons.length;
@@ -1277,7 +1445,7 @@ export class LaserWarsEngine {
 
   public triggerReload(): void {
     if (this.phase !== 'playing' || this.isReloading) return;
-    const stats = computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
+    const stats = this.getActiveWeaponStats();
     if (this.ammo >= stats.magSize) return;
     this.isReloading = true;
     this.reloadTimer = stats.reloadTime;
@@ -1431,8 +1599,10 @@ export class LaserWarsEngine {
 
   private tryFire(): void {
     if (this.phase !== 'playing' || this.isReloading || this.fireCooldown > 0) return;
-    const cfg = WEAPONS[this.weaponId];
-    const stats = computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
+    const isRealistic = this.activeLoadout === 'realistic';
+    const rCfg = isRealistic ? getRealisticWeapon(this.realisticWeaponId) : null;
+    const colorHex = this.getActiveWeaponColorHex();
+    const stats = this.getActiveWeaponStats();
 
     if (this.ammo <= 0) {
       this.triggerReload();
@@ -1448,12 +1618,21 @@ export class LaserWarsEngine {
     this.energy = Math.max(0, this.energy - stats.energyPerShot);
     this.fireCooldown = 1 / stats.fireRate;
     this.shotsFired += 1;
-    this.muzzleFlashTimer = 0.075;
+    this.muzzleFlashTimer = isRealistic ? 0.06 : 0.075;
     this.weaponRecoil = Math.min(0.24, this.weaponRecoil + stats.recoil * 1.9);
     // Multi-axis spring kick impulse tailored per gun (Light War feel!)
     const aimScale = this.isAiming ? 0.58 : 1;
-    const kickMult =
-      this.weaponId === 'boss'
+    const kickMult = isRealistic
+      ? rCfg!.category === 'sniper'
+        ? 2.65
+        : rCfg!.category === 'shotgun'
+          ? 2.2
+          : rCfg!.category === 'revolver'
+            ? 1.9
+            : rCfg!.category === 'assault' || rCfg!.category === 'bullpup'
+              ? 1.45
+              : 1.2
+      : this.weaponId === 'boss'
         ? 2.65
         : this.weaponId === 'rocket'
           ? 2.45
@@ -1474,23 +1653,36 @@ export class LaserWarsEngine {
 
     // Subtle crisp tactile vibration on Android phones
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      if (this.weaponId === 'boss' || this.weaponId === 'rocket') navigator.vibrate([58, 22, 34]);
-      else if (this.weaponId === 'shotgun') navigator.vibrate([44, 18, 22]);
-      else if (this.weaponId === 'plasma') navigator.vibrate([36, 15, 20]);
-      else if (this.weaponId === 'electric') navigator.vibrate(14);
-      else navigator.vibrate(20);
+      if (isRealistic) {
+        if (rCfg!.category === 'sniper') navigator.vibrate([55, 22, 30]);
+        else if (rCfg!.category === 'shotgun') navigator.vibrate([46, 18, 24]);
+        else if (rCfg!.category === 'revolver') navigator.vibrate([38, 15, 20]);
+        else navigator.vibrate(18);
+      } else {
+        if (this.weaponId === 'boss' || this.weaponId === 'rocket') navigator.vibrate([58, 22, 34]);
+        else if (this.weaponId === 'shotgun') navigator.vibrate([44, 18, 22]);
+        else if (this.weaponId === 'plasma') navigator.vibrate([36, 15, 20]);
+        else if (this.weaponId === 'electric') navigator.vibrate(14);
+        else navigator.vibrate(20);
+      }
     }
 
     if (this.currentWeaponView) {
       this.currentWeaponView.flashSprite.visible = true;
       this.currentWeaponView.flashSprite.material.rotation = Math.random() * Math.PI * 2;
-      this.currentWeaponView.muzzleLight.intensity =
-        this.weaponId === 'boss' || this.weaponId === 'rocket' ? 10.5 : 7.5;
+      this.currentWeaponView.muzzleLight.intensity = isRealistic
+        ? rCfg!.category === 'sniper' || rCfg!.category === 'shotgun'
+          ? 9.5
+          : 6.5
+        : this.weaponId === 'boss' || this.weaponId === 'rocket'
+          ? 10.5
+          : 7.5;
     }
 
     // Preserve Claude's exact synthesized audio engine without modifying soundEngine.ts
-    const soundWeaponId: WeaponId =
-      this.weaponId === 'laser'
+    const soundWeaponId: WeaponId = isRealistic
+      ? rCfg!.soundProfile
+      : this.weaponId === 'laser'
         ? 'laser'
         : this.weaponId === 'electric' || this.weaponId === 'ion'
           ? 'electric'
@@ -1537,8 +1729,13 @@ export class LaserWarsEngine {
     let anyHit = false;
     let anyEnemyHit = false;
 
-    const boltRadius =
-      this.weaponId === 'boss'
+    const boltRadius = isRealistic
+      ? rCfg!.category === 'sniper'
+        ? 0.048
+        : rCfg!.category === 'shotgun'
+          ? 0.022
+          : 0.026
+      : this.weaponId === 'boss'
         ? 0.13
         : this.weaponId === 'rocket'
           ? 0.14
@@ -1551,8 +1748,11 @@ export class LaserWarsEngine {
                 : this.weaponId === 'shotgun'
                   ? 0.028
                   : 0.042;
-    const boltLife =
-      this.weaponId === 'boss' || this.weaponId === 'rocket'
+    const boltLife = isRealistic
+      ? rCfg!.category === 'sniper'
+        ? 0.14
+        : 0.09
+      : this.weaponId === 'boss' || this.weaponId === 'rocket'
         ? 0.22
         : this.weaponId === 'ion'
           ? 0.16
@@ -1657,7 +1857,7 @@ export class LaserWarsEngine {
         beamEnd = hitTeamPlayer.point.clone();
         anyHit = true;
         const dmg = hitTeamPlayer.isCrit ? Math.round(stats.damage * 1.6) : stats.damage;
-        this.spawnBurst(hitTeamPlayer.point, cfg.colorHex, hitTeamPlayer.isCrit ? 12 : 7);
+        this.spawnBurst(hitTeamPlayer.point, colorHex, hitTeamPlayer.isCrit ? 12 : 7);
         this.hitMarker = hitTeamPlayer.isCrit ? 'crit' : 'hit';
         this.hitMarkerSeq += 1;
         soundEngine.playHit(hitTeamPlayer.isCrit);
@@ -1670,7 +1870,7 @@ export class LaserWarsEngine {
         for (const entry of hitEnemyList) {
           const dmg = entry.isCrit ? Math.round(stats.damage * 1.9) : stats.damage;
           this.damageEnemy(entry.enemy, dmg, entry.isCrit, false, true);
-          this.spawnBurst(entry.point, cfg.colorHex, entry.isCrit ? 14 : 8);
+          this.spawnBurst(entry.point, colorHex, entry.isCrit ? 14 : 8);
 
           if (stats.chainCount > 0) {
             this.triggerChainLightning(
@@ -1678,11 +1878,11 @@ export class LaserWarsEngine {
               entry.point,
               Math.round(stats.damage * 0.58),
               stats.chainCount,
-              cfg.colorHex,
+              colorHex,
             );
           }
           if (stats.splashRadius > 0) {
-            this.spawnShockRing(entry.point, cfg.colorHex, stats.splashRadius * 1.25, 0.4);
+            this.spawnShockRing(entry.point, colorHex, stats.splashRadius * 1.25, 0.4);
             soundEngine.playExplosion(this.weaponId === 'boss' || this.weaponId === 'rocket');
             for (const other of this.enemies) {
               if (other.dead || other.aiState === 'dying' || other.id === entry.enemy.id) continue;
@@ -1696,7 +1896,7 @@ export class LaserWarsEngine {
         beamEnd = wallHits[0].point.clone();
         this.spawnBurst(beamEnd, 0xffe4b5, pelletCount > 1 ? 3 : 6);
         if (stats.splashRadius > 0) {
-          this.spawnShockRing(beamEnd, cfg.colorHex, stats.splashRadius * 1.15, 0.36);
+          this.spawnShockRing(beamEnd, colorHex, stats.splashRadius * 1.15, 0.36);
           soundEngine.playExplosion(this.weaponId === 'boss' || this.weaponId === 'rocket');
           for (const other of this.enemies) {
             if (other.dead || other.aiState === 'dying') continue;
@@ -1710,7 +1910,7 @@ export class LaserWarsEngine {
       this.spawnMovingBolt(
         muzzleWorld.clone(),
         beamEnd,
-        cfg.colorHex,
+        colorHex,
         boltRadius,
         boltLife,
       );
@@ -2335,7 +2535,7 @@ export class LaserWarsEngine {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
         this.isReloading = false;
-        const stats = computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
+        const stats = this.getActiveWeaponStats();
         this.ammo = stats.magSize;
       }
     } else if (this.isFiringHeld && this.fireCooldown <= 0) {
@@ -2392,12 +2592,20 @@ export class LaserWarsEngine {
       const t = 1 - Math.max(0, this.weaponSwitchTimer / 0.14);
       switchDropY = -0.34 * t * t;
       switchRoll = 0.42 * t;
-      if (this.weaponSwitchTimer <= 0 && this.pendingWeaponId) {
-        this.weaponId = this.pendingWeaponId;
-        this.equipWeaponVisual(this.weaponId);
-        const wStats = computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
+      if (this.weaponSwitchTimer <= 0 && (this.pendingWeaponId || this.pendingRealisticId)) {
+        if (this.pendingLoadout === 'realistic' && this.pendingRealisticId) {
+          this.activeLoadout = 'realistic';
+          this.realisticWeaponId = this.pendingRealisticId;
+        } else if (this.pendingWeaponId) {
+          this.activeLoadout = 'scifi';
+          this.weaponId = this.pendingWeaponId;
+        }
+        this.equipActiveWeaponVisual();
+        const wStats = this.getActiveWeaponStats();
         this.ammo = wStats.magSize;
         this.pendingWeaponId = null;
+        this.pendingRealisticId = null;
+        this.pendingLoadout = null;
         this.weaponSwitchPhase = 'raise';
         this.weaponSwitchTimer = 0.18;
       }
@@ -2848,7 +3056,7 @@ export class LaserWarsEngine {
   }
 
   private emitHud(): void {
-    const stats = computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
+    const stats = this.getActiveWeaponStats();
     const liveEnemies = this.enemies.filter((e) => !e.dead);
     const bossEnemy = liveEnemies.find((e) => e.type === 'boss');
 
@@ -2874,6 +3082,10 @@ export class LaserWarsEngine {
       empReady: this.energy >= 50 && this.empCooldown <= 0,
       empCooldown: Number(this.empCooldown.toFixed(1)),
       weaponId: this.weaponId,
+      activeLoadout: this.activeLoadout,
+      realisticWeaponId: this.realisticWeaponId,
+      activeWeaponNameAr: this.getActiveWeaponNameAr(),
+      activeWeaponColor: this.getActiveWeaponColor(),
       ammo: this.ammo,
       maxAmmo: stats.magSize,
       isReloading: this.isReloading,
@@ -2972,7 +3184,11 @@ export class LaserWarsEngine {
       this.triggerEmp();
     } else if (e.code.startsWith('Digit')) {
       const idx = Number(e.code.slice(5)) - 1;
-      if (idx >= 0 && idx < WEAPON_ORDER.length) {
+      if (this.activeLoadout === 'realistic') {
+        if (idx >= 0 && idx < this.unlockedRealistic.length && idx < 7) {
+          this.equipRealisticWeapon(this.unlockedRealistic[idx]);
+        }
+      } else if (idx >= 0 && idx < WEAPON_ORDER.length) {
         this.equipWeapon(WEAPON_ORDER[idx]);
       }
     }
@@ -3122,6 +3338,7 @@ export class LaserWarsEngine {
 
     this.clearCombatEntities();
     disposeWeaponLoader(this.renderer);
+    disposeRealisticWeaponLoader(this.renderer);
     this.floorPbr?.dispose();
     this.envTexture?.dispose();
     this.particleGeo.dispose();

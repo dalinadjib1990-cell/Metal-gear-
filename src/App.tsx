@@ -17,6 +17,7 @@ import {
   WEAPON_ORDER,
   WEAPONS,
 } from './data/gameData';
+import { getRealisticUpgradeCost, getRealisticWeapon } from './data/realisticWeapons';
 import { LaserWarsEngine } from './game/LaserWarsEngine';
 import { FirebaseTeamClient } from './net/firebaseTeamClient';
 import { MpRoomState, MultiplayerClient } from './net/multiplayerClient';
@@ -44,6 +45,10 @@ const INITIAL_HUD: HudSnapshot = {
   empReady: true,
   empCooldown: 0,
   weaponId: 'laser',
+  activeLoadout: 'scifi',
+  realisticWeaponId: 'Pistol_1',
+  activeWeaponNameAr: 'بندقية الليزر',
+  activeWeaponColor: '#FF4D6D',
   ammo: 20,
   maxAmmo: 20,
   isReloading: false,
@@ -293,6 +298,10 @@ export default function App() {
             weaponId: cur.selectedWeapon,
             unlockedWeapons: cur.unlockedWeapons,
             upgrades: cur.upgrades,
+            activeLoadout: cur.activeLoadout,
+            realisticWeaponId: cur.selectedRealistic,
+            unlockedRealistic: cur.unlockedRealistic,
+            realisticUpgrades: cur.realisticUpgrades,
             sensitivity: cur.settings.sensitivity,
           });
         }
@@ -372,6 +381,10 @@ export default function App() {
             weaponId: cur.selectedWeapon,
             unlockedWeapons: cur.unlockedWeapons,
             upgrades: cur.upgrades,
+            activeLoadout: cur.activeLoadout,
+            realisticWeaponId: cur.selectedRealistic,
+            unlockedRealistic: cur.unlockedRealistic,
+            realisticUpgrades: cur.realisticUpgrades,
             sensitivity: cur.settings.sensitivity,
           });
         }
@@ -494,6 +507,10 @@ export default function App() {
       weaponId: current.selectedWeapon,
       unlockedWeapons: current.unlockedWeapons,
       upgrades: current.upgrades,
+      activeLoadout: current.activeLoadout,
+      realisticWeaponId: current.selectedRealistic,
+      unlockedRealistic: current.unlockedRealistic,
+      realisticUpgrades: current.realisticUpgrades,
       sensitivity: current.settings.sensitivity,
     });
   };
@@ -568,6 +585,7 @@ export default function App() {
       const next: SaveData = {
         ...prev,
         credits: prev.credits - w.cost + bonus,
+        activeLoadout: 'scifi',
         unlockedWeapons: nextUnlocked,
         selectedWeapon: wid,
         achievements: nextAch,
@@ -581,7 +599,7 @@ export default function App() {
     if (!saveRef.current.unlockedWeapons.includes(wid)) return;
     soundEngine.playClick();
     updateSave((prev) => {
-      const next: SaveData = { ...prev, selectedWeapon: wid };
+      const next: SaveData = { ...prev, activeLoadout: 'scifi', selectedWeapon: wid };
       engineRef.current?.syncInventory(next.unlockedWeapons, next.upgrades, wid);
       return next;
     });
@@ -607,6 +625,105 @@ export default function App() {
         },
       };
       engineRef.current?.syncInventory(next.unlockedWeapons, next.upgrades);
+      return next;
+    });
+  };
+
+  const handleBuyRealisticWeapon = (weaponId: string) => {
+    const w = getRealisticWeapon(weaponId);
+    const cur = saveRef.current;
+    const lvl = getLevelFromXp(cur.xp).level;
+    if (cur.unlockedRealistic.includes(w.id) || lvl < w.requiredLevel || cur.credits < w.cost) {
+      return;
+    }
+    soundEngine.playWaveClear();
+    updateSave((prev) => {
+      const nextUnlocked = [...prev.unlockedRealistic, w.id];
+      const nextUpgrades = {
+        ...prev.realisticUpgrades,
+        [w.id]: prev.realisticUpgrades[w.id] ?? { damageLevel: 0, fireRateLevel: 0, magLevel: 0 },
+      };
+      const next: SaveData = {
+        ...prev,
+        credits: prev.credits - w.cost,
+        activeLoadout: 'realistic',
+        unlockedRealistic: nextUnlocked,
+        selectedRealistic: w.id,
+        realisticUpgrades: nextUpgrades,
+      };
+      engineRef.current?.syncLoadout({
+        activeLoadout: next.activeLoadout,
+        unlockedWeapons: next.unlockedWeapons,
+        selectedWeapon: next.selectedWeapon,
+        upgrades: next.upgrades,
+        unlockedRealistic: next.unlockedRealistic,
+        selectedRealistic: next.selectedRealistic,
+        realisticUpgrades: next.realisticUpgrades,
+      });
+      return next;
+    });
+  };
+
+  const handleEquipRealisticWeapon = (weaponId: string) => {
+    if (!saveRef.current.unlockedRealistic.includes(weaponId)) return;
+    soundEngine.playClick();
+    updateSave((prev) => {
+      const next: SaveData = {
+        ...prev,
+        activeLoadout: 'realistic',
+        selectedRealistic: weaponId,
+      };
+      engineRef.current?.syncLoadout({
+        activeLoadout: next.activeLoadout,
+        unlockedWeapons: next.unlockedWeapons,
+        selectedWeapon: next.selectedWeapon,
+        upgrades: next.upgrades,
+        unlockedRealistic: next.unlockedRealistic,
+        selectedRealistic: next.selectedRealistic,
+        realisticUpgrades: next.realisticUpgrades,
+      });
+      return next;
+    });
+  };
+
+  const handleUpgradeRealisticWeapon = (weaponId: string, stat: 'damage' | 'fireRate' | 'mag') => {
+    const key = stat === 'damage' ? 'damageLevel' : stat === 'fireRate' ? 'fireRateLevel' : 'magLevel';
+    const curUp = saveRef.current.realisticUpgrades[weaponId] ?? {
+      damageLevel: 0,
+      fireRateLevel: 0,
+      magLevel: 0,
+    };
+    const currentLvl = curUp[key];
+    if (currentLvl >= 3) return;
+    const cost = getRealisticUpgradeCost(weaponId, stat, currentLvl);
+    if (saveRef.current.credits < cost) return;
+    soundEngine.playReload();
+    updateSave((prev) => {
+      const existing = prev.realisticUpgrades[weaponId] ?? {
+        damageLevel: 0,
+        fireRateLevel: 0,
+        magLevel: 0,
+      };
+      const next: SaveData = {
+        ...prev,
+        credits: prev.credits - cost,
+        realisticUpgrades: {
+          ...prev.realisticUpgrades,
+          [weaponId]: {
+            ...existing,
+            [key]: currentLvl + 1,
+          },
+        },
+      };
+      engineRef.current?.syncLoadout({
+        activeLoadout: next.activeLoadout,
+        unlockedWeapons: next.unlockedWeapons,
+        selectedWeapon: next.selectedWeapon,
+        upgrades: next.upgrades,
+        unlockedRealistic: next.unlockedRealistic,
+        selectedRealistic: next.selectedRealistic,
+        realisticUpgrades: next.realisticUpgrades,
+      });
       return next;
     });
   };
@@ -692,6 +809,7 @@ export default function App() {
         <GameHUD
           hud={hud}
           unlockedWeapons={save.unlockedWeapons}
+          unlockedRealistic={save.unlockedRealistic}
           muted={save.settings.muted}
           onFireStart={() => engineRef.current?.setFiring(true)}
           onFireEnd={() => engineRef.current?.setFiring(false)}
@@ -699,6 +817,7 @@ export default function App() {
           onReload={() => engineRef.current?.triggerReload()}
           onEmp={() => engineRef.current?.triggerEmp()}
           onSelectWeapon={(wid) => engineRef.current?.equipWeapon(wid)}
+          onSelectRealistic={(rid) => engineRef.current?.equipRealisticWeapon(rid)}
           onCycleWeapon={() => engineRef.current?.cycleWeapon(1)}
           onPause={() => {
             engineRef.current?.pause();
@@ -776,6 +895,9 @@ export default function App() {
           onBuyWeapon={handleBuyWeapon}
           onEquipWeapon={handleEquipWeapon}
           onUpgradeWeapon={handleUpgradeWeapon}
+          onBuyRealisticWeapon={handleBuyRealisticWeapon}
+          onEquipRealisticWeapon={handleEquipRealisticWeapon}
+          onUpgradeRealisticWeapon={handleUpgradeRealisticWeapon}
         />
       )}
 

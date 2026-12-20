@@ -1,29 +1,39 @@
 import { useState } from 'react';
-import { Check, Flame, Lock, Shield, Sparkles, X, Zap } from 'lucide-react';
+import { Check, Crosshair, Flame, Lock, Shield, Sparkles, X, Zap } from 'lucide-react';
 import { computeWeaponStats, getUpgradeCost, WEAPON_ORDER, WEAPONS } from '../data/gameData';
-import { SaveData, WeaponId } from '../types/game';
+import { LoadoutMode, SaveData, WeaponId } from '../types/game';
+import { RealisticArmoryPanel } from './RealisticArmoryPanel';
 import { WeaponPreview3D } from './WeaponPreview3D';
 
 interface ArmoryModalProps {
   save: SaveData;
+  initialTab?: LoadoutMode;
   onClose: () => void;
   onBuyWeapon: (wid: WeaponId) => void;
   onEquipWeapon: (wid: WeaponId) => void;
   onUpgradeWeapon: (wid: WeaponId, stat: 'damage' | 'fireRate' | 'mag') => void;
+  onBuyRealisticWeapon: (weaponId: string) => void;
+  onEquipRealisticWeapon: (weaponId: string) => void;
+  onUpgradeRealisticWeapon: (weaponId: string, stat: 'damage' | 'fireRate' | 'mag') => void;
 }
 
 export function ArmoryModal({
   save,
+  initialTab,
   onClose,
   onBuyWeapon,
   onEquipWeapon,
   onUpgradeWeapon,
+  onBuyRealisticWeapon,
+  onEquipRealisticWeapon,
+  onUpgradeRealisticWeapon,
 }: ArmoryModalProps) {
+  const [activeTab, setActiveTab] = useState<LoadoutMode>(initialTab ?? save.activeLoadout);
   const [inspectId, setInspectId] = useState<WeaponId>(save.selectedWeapon);
 
   const w = WEAPONS[inspectId];
   const owned = save.unlockedWeapons.includes(inspectId);
-  const equipped = save.selectedWeapon === inspectId;
+  const equipped = save.activeLoadout === 'scifi' && save.selectedWeapon === inspectId;
   const up = save.upgrades[inspectId];
   const stats = computeWeaponStats(inspectId, up);
 
@@ -38,19 +48,43 @@ export function ArmoryModal({
   if (stats.chainCount > 0) perkBadges.push(`صعق ${stats.chainCount} أهداف`);
   if (perkBadges.length === 0) perkBadges.push('دقة عالية');
 
+  const isRealistic = activeTab === 'realistic';
+
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-3 sm:p-5">
-      <div className="w-full max-w-5xl max-h-[94vh] bg-[#070e1c] border border-[#00D4FF]/35 chamfer-card flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/82 p-3 sm:p-5">
+      <div
+        className={`w-full max-w-5xl max-h-[94vh] chamfer-card flex flex-col overflow-hidden border transition-colors ${
+          isRealistic
+            ? 'bg-[#0d120e] border-[#d4a359]/45'
+            : 'bg-[#070e1c] border-[#00D4FF]/35'
+        }`}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 shrink-0">
+        <div
+          className={`flex items-center justify-between px-5 py-3.5 border-b shrink-0 ${
+            isRealistic ? 'border-[#6b8f55]/30' : 'border-white/10'
+          }`}
+        >
           <div>
-            <h2 className="text-lg sm:text-xl font-bold text-white">متجر الأسلحة ثلاثية الأبعاد</h2>
+            <h2 className="text-lg sm:text-xl font-bold text-white">
+              {isRealistic
+                ? 'متجر الأسلحة الواقعية | REALISTIC ARMORY'
+                : 'متجر أسلحة الخيال العلمي'}
+            </h2>
             <p className="text-[11px] sm:text-xs text-slate-400">
-              7 أسلحة حقيقية بنماذج GLB · اشترِ وجهّز وطوّر ترسانتك (حفظ تلقائي)
+              {isRealistic
+                ? '40 سلاحاً واقعياً من حزمة Quaternius (OBJ + MTL) · نظام مستوى وXP وترقيات مستقل'
+                : '7 أسلحة حقيقية بنماذج GLB · اشترِ وجهّز وطوّر ترسانتك (حفظ تلقائي)'}
             </p>
           </div>
           <div className="flex items-center gap-3 sm:gap-4">
-            <div className="text-left bg-[#0b1528] border border-amber-400/35 px-3 py-1">
+            <div
+              className={`text-left px-3 py-1 border ${
+                isRealistic
+                  ? 'bg-[#141b15] border-[#d4a359]/45'
+                  : 'bg-[#0b1528] border-amber-400/35'
+              }`}
+            >
               <div className="text-[10px] text-slate-400">الرصيد المتاح</div>
               <div className="font-mono-num text-base sm:text-lg font-bold text-amber-300 leading-tight">
                 {save.credits.toLocaleString('en-US')}
@@ -67,8 +101,56 @@ export function ArmoryModal({
           </div>
         </div>
 
+        {/* Two Independent Shop Category Tabs */}
+        <div
+          className={`grid grid-cols-2 border-b shrink-0 ${
+            isRealistic ? 'border-[#6b8f55]/30 bg-[#0a0e0b]' : 'border-white/10 bg-[#050a16]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('scifi')}
+            className={`py-2.5 px-3 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors cursor-pointer ${
+              activeTab === 'scifi'
+                ? 'bg-[#0b1528] text-[#00D4FF] border-[#00D4FF]'
+                : 'text-slate-400 border-transparent hover:text-slate-200'
+            }`}
+          >
+            <Zap className="w-4 h-4 shrink-0" />
+            <span>متجر أسلحة الخيال العلمي</span>
+            <span className="hidden sm:inline text-[10px] font-mono-num opacity-75">
+              ({save.unlockedWeapons.length}/7)
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('realistic')}
+            className={`py-2.5 px-3 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border-b-2 transition-colors cursor-pointer ${
+              activeTab === 'realistic'
+                ? 'bg-[#141b15] text-[#d4a359] border-[#d4a359]'
+                : 'text-slate-400 border-transparent hover:text-stone-200'
+            }`}
+          >
+            <Crosshair className="w-4 h-4 shrink-0" />
+            <span>متجر الأسلحة الواقعية</span>
+            <span className="hidden sm:inline text-[10px] font-mono-num opacity-75">
+              ({save.unlockedRealistic.length}/40)
+            </span>
+          </button>
+        </div>
+
         {/* Scrollable Content */}
         <div className="sci-scroll overflow-y-auto p-4 sm:p-5 space-y-4">
+          {isRealistic ? (
+            <RealisticArmoryPanel
+              save={save}
+              onBuyWeapon={onBuyRealisticWeapon}
+              onEquipWeapon={onEquipRealisticWeapon}
+              onUpgradeWeapon={onUpgradeRealisticWeapon}
+            />
+          ) : (
+            <>
           {/* Featured 3D Showcase + Stats + Actions */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 bg-[#0b1528] border border-white/10 p-3.5 sm:p-4">
             {/* Live Rotating 3D GLB Preview */}
@@ -264,7 +346,7 @@ export function ArmoryModal({
               {WEAPON_ORDER.map((wid, idx) => {
                 const item = WEAPONS[wid];
                 const isOwned = save.unlockedWeapons.includes(wid);
-                const isEquipped = save.selectedWeapon === wid;
+                const isEquipped = save.activeLoadout === 'scifi' && save.selectedWeapon === wid;
                 const isSelected = inspectId === wid;
                 return (
                   <button
@@ -309,6 +391,8 @@ export function ArmoryModal({
               })}
             </div>
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>
