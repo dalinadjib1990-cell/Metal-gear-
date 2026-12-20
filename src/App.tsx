@@ -1,14 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { soundEngine } from './audio/soundEngine';
 import { ArmoryModal } from './components/ArmoryModal';
 import { PauseModal, ResultModal } from './components/EndModal';
 import { GameHUD } from './components/GameHUD';
+import { LoginScreen } from './components/LoginScreen';
 import { MigrationPlanModal } from './components/MigrationPlanModal';
 import { MultiplayerModal } from './components/MultiplayerModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { getLevelFromXp } from './data/gameData';
 import { LaserWarsEngine } from './game/LaserWarsEngine';
-import { MatchRewardEntry, MultiplayerClient } from './net/multiplayerClient';
+import {
+  diagnoseFirebaseError,
+  ensureInitialConnectionTest,
+} from './net/firebaseConfig';
+import {
+  buyRealisticWeaponCloud,
+  buyScifiWeaponCloud,
+  equipRealisticWeaponCloud,
+  equipScifiWeaponCloud,
+  loadOrCreateCloudProfile,
+  PlayerCloudProfile,
+  recordMatchRewardsCloud,
+  signInWithGoogleAccount,
+  signOutAccount,
+  subscribeAuthState,
+  upgradeRealisticWeaponCloud,
+  upgradeScifiWeaponCloud,
+} from './net/firebaseProfileService';
+import { FirebaseTeamClient, RoomPlayerLoadout } from './net/firebaseTeamClient';
 import {
   AppScreen,
   ArenaId,
@@ -16,15 +36,65 @@ import {
   ConnectionStatus,
   HudSnapshot,
   MatchResult,
-  OnlineMatchMode,
   OnlineRoomState,
   SaveData,
-  ServerProfilePayload,
-  ServerStats,
   TeamId,
   WeaponId,
 } from './types/game';
-import { loadSave, persistSave } from './utils/storage';
+import { createDefaultSave } from './utils/storage';
+
+const PREFS_KEY = 'wd_ui_prefs_v1';
+
+function loadUiPrefs(): SaveData['settings'] {
+  const defaults = createDefaultSave().settings;
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SaveData['settings']>;
+    return {
+      muted: Boolean(parsed.muted),
+      useCamera: Boolean(parsed.useCamera),
+      useGyro: Boolean(parsed.useGyro),
+      sensitivity: Math.max(0.5, Math.min(2.0, Number(parsed.sensitivity) || 1.0)),
+      preferredArena:
+        parsed.preferredArena === 'garden' || parsed.preferredArena === 'yard'
+          ? parsed.preferredArena
+          : 'room',
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveUiPrefs(settings: SaveData['settings']): void {
+  try {
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage quota errors for non-account UI prefs
+  }
+}
+
+function buildSaveFromProfile(profile: PlayerCloudProfile, settings: SaveData['settings']): SaveData {
+  const base = createDefaultSave();
+  return {
+    ...base,
+    credits: profile.credits,
+    xp: profile.xp,
+    unlockedWeapons: profile.unlockedWeapons,
+    selectedWeapon: profile.selectedWeapon,
+    upgrades: profile.upgrades,
+    activeLoadout: profile.activeLoadout,
+    unlockedRealistic: profile.unlockedRealistic,
+    selectedRealistic: profile.selectedRealistic,
+    realisticUpgrades: profile.realisticUpgrades,
+    totalKills: profile.totalKills,
+    totalShotsFired: profile.totalShotsFired,
+    totalShotsHit: profile.totalShotsHit,
+    bestScore: profile.bestScore,
+    achievements: profile.achievements,
+    settings,
+  };
+}
 
 const INITIAL_HUD: HudSnapshot = {
   hp: 100,
@@ -88,107 +158,116 @@ const INITIAL_HUD: HudSnapshot = {
   stageId: 1,
 };
 
-const PLAYER_NAME_KEY = 'wd_player_name';
-
-function loadSavedName(): string {
-  try {
-    return window.localStorage.getItem(PLAYER_NAME_KEY)?.trim().slice(0, 18) || 'مقاتل';
-  } catch {
-    return 'مقاتل';
-  }
-}
-
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const engineRef = useRef<LaserWarsEngine | null>(null);
-  const saveRef = useRef<SaveData>(loadSave());
+  const fbClientRef = useRef<FirebaseTeamClient | null>(null);
 
+  const prefsRef = useRef<SaveData['settings']>(loadUiPrefs());
+  const saveRef = useRef<SaveData>(buildSaveFromProfile({
+    uid: '',
+    displayName: 'مقاتل',
+    photoURL: '',
+    credits: 0,
+    xp: 0,
+    unlockedWeapons: ['laser'],
+    selectedWeapon: 'laser',
+    upgrades: createDefaultSave().upgrades,
+    activeLoadout: 'scifi',
+    unlockedRealistic: ['Pistol_1'],
+    selectedRealistic: 'Pistol_1',
+    realisticUpgrades: createDefaultSave().realisticUpgrades,
+    totalKills: 0,
+    totalDeaths: 0,
+    totalWins: 0,
+    totalMatches: 0,
+    totalShotsFired: 0,
+    totalShotsHit: 0,
+    bestScore: 0,
+    achievements: [],
+  }, prefsRef.current));
+
+  // Auth & Cloud Profile state
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [playerName, setPlayerName] = useState('مقاتل');
+  const [playerPhotoURL, setPlayerPhotoURL] = useState('');
   const [save, setSave] = useState<SaveData>(() => saveRef.current);
-  const [playerName, setPlayerName] = useState<string>(() => loadSavedName());
+
+  // UI & Room state
   const [screen, setScreen] = useState<AppScreen>('title');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [selectedTeam, setSelectedTeam] = useState<TeamId>('blue');
   const [showArmory, setShowArmory] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [mpFocus, setMpFocus] = useState<'create' | 'join'>('create');
   const [showMigration, setShowMigration] = useState(false);
   const [arDiagnostics, setArDiagnostics] = useState<ArDiagnostics | null>(null);
 
   const [mpStatus, setMpStatus] = useState<ConnectionStatus>('connecting');
-  const [pingMs, setPingMs] = useState<number | null>(null);
-  const [serverStats, setServerStats] = useState<ServerStats>({
-    onlinePlayers: 0,
-    activeRooms: 0,
-    queueTdm: 0,
-    queueFfa: 0,
-  });
   const [mpRoom, setMpRoom] = useState<OnlineRoomState | null>(null);
-  const [mpPlayerId, setMpPlayerId] = useState<string | null>(null);
+  const [mpLoading, setMpLoading] = useState(false);
   const [mpError, setMpError] = useState<string | null>(null);
-
-  const mpClientRef = useRef<MultiplayerClient | null>(null);
-  const mpPlayerIdRef = useRef<string | null>(null);
-  const mpStatusRef = useRef<ConnectionStatus>('connecting');
-  const pingMsRef = useRef<number | null>(null);
-  const onlineCountRef = useRef<number>(0);
-
   const [cameraNotice, setCameraNotice] = useState<string | null>(null);
+  const [shopNotice, setShopNotice] = useState<string | null>(null);
   const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
-  const [winnerLabel, setWinnerLabel] = useState<string>('');
+  const [winnerLabel, setWinnerLabel] = useState('');
 
-  const updateSave = useCallback((updater: (prev: SaveData) => SaveData) => {
-    setSave((prev) => {
-      const next = updater(prev);
-      saveRef.current = next;
-      persistSave(next);
-      return next;
-    });
+  const authUserRef = useRef<User | null>(null);
+  authUserRef.current = authUser;
+  const screenRef = useRef<AppScreen>(screen);
+  screenRef.current = screen;
+  const hudRef = useRef<HudSnapshot>(hud);
+  hudRef.current = hud;
+  const lastPhaseRef = useRef<OnlineRoomState['phase'] | null>(null);
+  const matchRewardRecordedRef = useRef<string | null>(null);
+  const myPoseRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
+  const respawnTimerRef = useRef<number | null>(null);
+
+  const getCurrentLoadout = useCallback((): RoomPlayerLoadout => {
+    const cur = saveRef.current;
+    return {
+      loadout: cur.activeLoadout,
+      weaponId: cur.selectedWeapon,
+      realisticWeaponId: cur.selectedRealistic,
+      upgrades: cur.upgrades,
+      realisticUpgrades: cur.realisticUpgrades,
+    };
   }, []);
 
-  const applyServerProfile = useCallback(
-    (profile: ServerProfilePayload) => {
-      if (profile.name) {
-        setPlayerName(profile.name);
-        try {
-          window.localStorage.setItem(PLAYER_NAME_KEY, profile.name);
-        } catch {
-          // ignore
-        }
-      }
-      updateSave((prev) => {
-        const next: SaveData = {
-          ...prev,
-          credits: profile.credits,
-          xp: profile.xp,
-          unlockedWeapons: profile.unlockedWeapons,
-          selectedWeapon: profile.selectedWeapon,
-          upgrades: profile.upgrades,
-          activeLoadout: profile.activeLoadout,
-          unlockedRealistic: profile.unlockedRealistic,
-          selectedRealistic: profile.selectedRealistic,
-          realisticUpgrades: profile.realisticUpgrades,
-          totalKills: profile.totalKills,
-          totalShotsFired: profile.totalShotsFired,
-          totalShotsHit: profile.totalShotsHit,
-          bestScore: profile.bestScore,
-          achievements: profile.achievements,
-        };
-        engineRef.current?.syncLoadout({
-          activeLoadout: next.activeLoadout,
-          unlockedWeapons: next.unlockedWeapons,
-          selectedWeapon: next.selectedWeapon,
-          upgrades: next.upgrades,
-          unlockedRealistic: next.unlockedRealistic,
-          selectedRealistic: next.selectedRealistic,
-          realisticUpgrades: next.realisticUpgrades,
-        });
-        return next;
+  const applyCloudProfile = useCallback(
+    (profile: PlayerCloudProfile) => {
+      setPlayerName(profile.displayName);
+      setPlayerPhotoURL(profile.photoURL);
+      const next = buildSaveFromProfile(profile, prefsRef.current);
+      saveRef.current = next;
+      setSave(next);
+      engineRef.current?.syncLoadout({
+        activeLoadout: next.activeLoadout,
+        unlockedWeapons: next.unlockedWeapons,
+        selectedWeapon: next.selectedWeapon,
+        upgrades: next.upgrades,
+        unlockedRealistic: next.unlockedRealistic,
+        selectedRealistic: next.selectedRealistic,
+        realisticUpgrades: next.realisticUpgrades,
+      });
+      fbClientRef.current?.setLocalLoadout({
+        loadout: next.activeLoadout,
+        weaponId: next.selectedWeapon,
+        realisticWeaponId: next.selectedRealistic,
+        upgrades: next.upgrades,
+        realisticUpgrades: next.realisticUpgrades,
       });
     },
-    [updateSave],
+    [],
   );
 
   const beginOnlineMatch = useCallback((room: OnlineRoomState) => {
     soundEngine.playWaveClear();
+    matchRewardRecordedRef.current = null;
     setShowMultiplayer(false);
     setShowArmory(false);
     setMatchResult(null);
@@ -196,7 +275,7 @@ export default function App() {
     setScreen('playing');
     const cur = saveRef.current;
     engineRef.current?.startMatch({
-      mode: room.matchMode,
+      mode: 'tdm',
       arenaId: room.arenaId,
       stageId: 1,
       weaponId: cur.selectedWeapon,
@@ -208,179 +287,186 @@ export default function App() {
       realisticUpgrades: cur.realisticUpgrades,
       sensitivity: cur.settings.sensitivity,
     });
-    engineRef.current?.syncOnlineRoom(room, mpPlayerIdRef.current);
+    engineRef.current?.syncOnlineRoom(room, authUserRef.current?.uid ?? null);
   }, []);
 
-  const handleOnlineMatchEnded = useCallback(
-    (room: OnlineRoomState, rewards: Record<string, MatchRewardEntry>) => {
-      const pid = mpPlayerIdRef.current;
-      const me = pid ? room.players.find((p) => p.id === pid) : null;
-      const myReward = pid ? rewards[pid] : undefined;
-      const won =
-        myReward?.won ??
-        (room.matchMode === 'tdm'
-          ? Boolean(me && room.winnerTeam && me.team === room.winnerTeam)
-          : Boolean(me && room.winnerPlayerId && me.id === room.winnerPlayerId));
+  const handleMatchEnded = useCallback(
+    async (room: OnlineRoomState) => {
+      const uid = authUserRef.current?.uid ?? null;
+      const user = authUserRef.current;
+      const key = `${room.code}_${room.blueScore}_${room.redScore}`;
+      if (matchRewardRecordedRef.current === key) return;
+      matchRewardRecordedRef.current = key;
 
+      const me = uid ? room.players.find((p) => p.id === uid) : null;
+      const won = Boolean(me && room.winnerTeam && me.team === room.winnerTeam);
       const label =
-        room.matchMode === 'tdm'
-          ? room.winnerTeam === 'blue'
-            ? `فاز الفريق الأزرق (${room.blueScore} - ${room.redScore})`
-            : `فاز الفريق الأحمر (${room.redScore} - ${room.blueScore})`
-          : `الفائز: ${room.winnerPlayerName || '—'}`;
+        room.winnerTeam === 'blue'
+          ? `فاز الفريق الأزرق (${room.blueScore} - ${room.redScore})`
+          : `فاز الفريق الأحمر (${room.redScore} - ${room.blueScore})`;
       setWinnerLabel(label);
 
-      const cur = saveRef.current;
-      const newLevel = getLevelFromXp(cur.xp + (myReward?.xpEarned ?? 0)).level;
-      const oldLevel = getLevelFromXp(cur.xp).level;
-      const shotsFired = engineRef.current ? hud.shotsFired : 0;
-      const shotsHit = engineRef.current ? hud.shotsHit : 0;
+      const kills = me?.kills ?? 0;
+      const deaths = me?.deaths ?? 0;
+      const score = me?.score ?? 0;
+      const creditsEarned = (won ? 180 : 75) + kills * 25;
+      const xpEarned = (won ? 150 : 60) + kills * 30;
+      const shotsFired = hudRef.current.shotsFired;
+      const shotsHit = hudRef.current.shotsHit;
       const accuracy =
         shotsFired > 0 ? Math.min(100, Math.round((shotsHit / shotsFired) * 100)) : 0;
 
+      const oldLevel = getLevelFromXp(saveRef.current.xp).level;
+      let newLevel = getLevelFromXp(saveRef.current.xp + xpEarned).level;
+
+      if (user) {
+        try {
+          const updated = await recordMatchRewardsCloud(user, {
+            won,
+            kills,
+            deaths,
+            score,
+            shotsFired,
+            shotsHit,
+            creditsEarned,
+            xpEarned,
+          });
+          applyCloudProfile(updated);
+          newLevel = getLevelFromXp(updated.xp).level;
+        } catch (err) {
+          setShopNotice(diagnoseFirebaseError(err));
+          window.setTimeout(() => setShopNotice(null), 5000);
+        }
+      }
+
       setMatchResult({
         victory: won,
-        mode: room.matchMode,
+        mode: 'tdm',
         arenaId: room.arenaId,
         stageId: 1,
-        score: me?.score ?? 0,
+        score,
         waveReached: 1,
-        kills: me?.kills ?? 0,
+        kills,
         bossKills: 0,
         accuracy,
         crits: 0,
         maxCombo: 1,
-        creditsEarned: myReward?.creditsEarned ?? 0,
-        xpEarned: myReward?.xpEarned ?? 0,
+        creditsEarned,
+        xpEarned,
         newLevel,
         leveledUp: newLevel > oldLevel,
         newlyUnlockedAchievements: [],
       });
       setScreen(won ? 'victory' : 'defeat');
     },
-    [hud.shotsFired, hud.shotsHit],
+    [applyCloudProfile],
   );
 
-  // Store latest handlers in refs so Three.js & WS setup runs once cleanly
   const beginOnlineMatchRef = useRef(beginOnlineMatch);
   beginOnlineMatchRef.current = beginOnlineMatch;
-  const handleOnlineMatchEndedRef = useRef(handleOnlineMatchEnded);
-  handleOnlineMatchEndedRef.current = handleOnlineMatchEnded;
+  const handleMatchEndedRef = useRef(handleMatchEnded);
+  handleMatchEndedRef.current = handleMatchEnded;
 
-  // Initialize isolated Three.js engine + authoritative WebSocket client once
+  // Test Firestore connectivity and subscribe to official Google Auth state
   useEffect(() => {
-    soundEngine.muted = saveRef.current.settings.muted;
+    ensureInitialConnectionTest();
+    const unsub = subscribeAuthState(async (user) => {
+      setAuthUser(user);
+      if (!user) {
+        setAuthReady(true);
+        return;
+      }
+      setAuthLoading(true);
+      setAuthError(null);
+      try {
+        const profile = await loadOrCreateCloudProfile(user);
+        applyCloudProfile(profile);
+        setMpStatus('connected');
+      } catch (err) {
+        setAuthError(diagnoseFirebaseError(err));
+      } finally {
+        setAuthLoading(false);
+        setAuthReady(true);
+      }
+    });
+    return () => unsub();
+  }, [applyCloudProfile]);
+
+  // Initialize Three.js Engine + Firebase Team Client once
+  useEffect(() => {
+    soundEngine.muted = prefsRef.current.muted;
     const mount = mountRef.current;
     if (!mount) return;
 
-    const initial = saveRef.current;
-    const mpClient = new MultiplayerClient({
-      onStatus: (status) => {
-        mpStatusRef.current = status;
+    const fbClient = new FirebaseTeamClient({
+      onStatusChange: (status) => {
         setMpStatus(status);
-        engineRef.current?.setConnectionInfo(status, pingMsRef.current, onlineCountRef.current);
+        engineRef.current?.setConnectionInfo(status, null, 0);
       },
-      onPing: (ms) => {
-        pingMsRef.current = ms;
-        setPingMs(ms);
-        engineRef.current?.setConnectionInfo(mpStatusRef.current, ms, onlineCountRef.current);
-      },
-      onServerStats: (stats) => {
-        onlineCountRef.current = stats.onlinePlayers;
-        setServerStats(stats);
-        engineRef.current?.setConnectionInfo(mpStatusRef.current, pingMsRef.current, stats.onlinePlayers);
-      },
-      onAuthed: (pid, profile) => {
-        mpPlayerIdRef.current = pid;
-        setMpPlayerId(pid);
+      onConnected: () => {
         setMpError(null);
-        applyServerProfile(profile);
+        setMpStatus('connected');
       },
-      onProfileState: (profile) => {
-        applyServerProfile(profile);
-      },
-      onJoined: (pid, room) => {
-        mpPlayerIdRef.current = pid;
-        setMpPlayerId(pid);
+      onRoomUpdate: (room) => {
         setMpRoom(room);
-        setMpError(null);
-        if (room.phase === 'playing') {
-          beginOnlineMatchRef.current(room);
+        const uid = authUserRef.current?.uid ?? null;
+        if (!room) {
+          lastPhaseRef.current = null;
+          engineRef.current?.syncOnlineRoom(null, uid);
+          return;
         }
-      },
-      onRoomState: (room) => {
-        setMpRoom(room);
-        if (room.phase === 'playing') {
-          engineRef.current?.syncOnlineRoom(room, mpPlayerIdRef.current);
-        }
-      },
-      onLeft: () => {
-        setMpRoom(null);
-        engineRef.current?.syncOnlineRoom(null, mpPlayerIdRef.current);
-      },
-      onMatchStarted: (room) => {
-        setMpRoom(room);
-        beginOnlineMatchRef.current(room);
-      },
-      onRemoteShot: (data) => {
-        engineRef.current?.spawnRemoteShot(
-          data.shooterId,
-          data.color,
-          data.loadout,
-          data.weaponId,
-          data.end,
-        );
-      },
-      onPlayerDamaged: (data) => {
-        engineRef.current?.handlePlayerDamaged(data);
-      },
-      onPlayerKilled: (data) => {
-        setMpRoom(data.room);
-        engineRef.current?.syncOnlineRoom(data.room, mpPlayerIdRef.current);
-        engineRef.current?.handlePlayerKilled(
-          data.killerId,
-          data.victimId,
-          data.feedItem.killerName,
-          data.feedItem.victimName,
-        );
-      },
-      onPlayerRespawned: (data) => {
-        engineRef.current?.handlePlayerRespawned(data.playerId, data.x, data.y, data.z, data.hp);
-      },
-      onMatchEnded: (data) => {
-        setMpRoom(data.room);
-        handleOnlineMatchEndedRef.current(data.room, data.rewards);
-      },
-      onEmpEvent: (data) => {
-        if (data.playerId !== mpPlayerIdRef.current) {
-          engineRef.current?.triggerRemoteEmpAt(data.x, data.z, data.playerName);
-        }
-      },
-      onError: (msg) => setMpError(msg),
-    });
 
-    mpClient.configureAuth(loadSavedName(), {
-      name: loadSavedName(),
-      credits: initial.credits,
-      xp: initial.xp,
-      unlockedWeapons: initial.unlockedWeapons,
-      selectedWeapon: initial.selectedWeapon,
-      upgrades: initial.upgrades,
-      activeLoadout: initial.activeLoadout,
-      unlockedRealistic: initial.unlockedRealistic,
-      selectedRealistic: initial.selectedRealistic,
-      realisticUpgrades: initial.realisticUpgrades,
-      totalKills: initial.totalKills,
-      totalDeaths: 0,
-      totalWins: 0,
-      totalMatches: 0,
-      totalShotsFired: initial.totalShotsFired,
-      totalShotsHit: initial.totalShotsHit,
-      bestScore: initial.bestScore,
-      achievements: initial.achievements,
+        const prevPhase = lastPhaseRef.current;
+        lastPhaseRef.current = room.phase;
+
+        engineRef.current?.setConnectionInfo('connected', null, room.players.length);
+        if (room.phase === 'playing') {
+          if (prevPhase !== 'playing' && screenRef.current !== 'playing') {
+            beginOnlineMatchRef.current(room);
+          } else {
+            engineRef.current?.syncOnlineRoom(room, uid);
+          }
+
+          // Schedule automatic respawn for local player if dead
+          const me = uid ? room.players.find((p) => p.id === uid) : null;
+          if (me && !me.alive && me.respawnAt > 0) {
+            const delay = Math.max(100, me.respawnAt - Date.now() + 80);
+            if (respawnTimerRef.current) window.clearTimeout(respawnTimerRef.current);
+            respawnTimerRef.current = window.setTimeout(() => {
+              void fbClientRef.current?.respawnSelf();
+            }, delay);
+          }
+        } else if (room.phase === 'ended' && prevPhase === 'playing') {
+          engineRef.current?.syncOnlineRoom(room, uid);
+          void handleMatchEndedRef.current(room);
+        }
+      },
+      onRemoteShot: (event) => {
+        engineRef.current?.spawnRemoteShot(
+          event.shooterId,
+          event.color,
+          event.loadout,
+          event.weaponId,
+          event.end,
+        );
+      },
+      onRemoteEmp: (event) => {
+        engineRef.current?.triggerRemoteEmpAt(event.x, event.z, event.playerName);
+      },
+      onKillEvent: (item, room) => {
+        engineRef.current?.syncOnlineRoom(room, authUserRef.current?.uid ?? null);
+        engineRef.current?.handlePlayerKilled(
+          item.killerId,
+          item.victimId,
+          item.killerName,
+          item.victimName,
+        );
+      },
+      onError: (msg) => {
+        setMpError(msg);
+      },
     });
-    mpClientRef.current = mpClient;
-    mpClient.connect();
+    fbClientRef.current = fbClient;
 
     const engine = new LaserWarsEngine(mount, videoRef.current, {
       onHudUpdate: (snapshot) => setHud(snapshot),
@@ -390,137 +476,175 @@ export default function App() {
         window.setTimeout(() => setCameraNotice(null), 5000);
       },
       onPvpPose: (x, z, yaw, pitch, moveSpeed) => {
-        mpClientRef.current?.sendPose(x, z, yaw, pitch, moveSpeed);
+        myPoseRef.current = { x, z };
+        fbClientRef.current?.pushPose(x, z, yaw, pitch, moveSpeed);
       },
       onPvpShot: (payload) => {
-        mpClientRef.current?.sendShoot(payload);
+        void fbClientRef.current?.sendShot(payload);
       },
       onPvpEmp: () => {
-        mpClientRef.current?.sendEmp();
+        void fbClientRef.current?.sendEmp(myPoseRef.current.x, myPoseRef.current.z);
       },
     });
-    engine.applyArena(initial.settings.preferredArena);
+    engine.applyArena(prefsRef.current.preferredArena);
     engineRef.current = engine;
 
     return () => {
-      mpClient.dispose();
-      mpClientRef.current = null;
+      if (respawnTimerRef.current) window.clearTimeout(respawnTimerRef.current);
+      fbClient.dispose();
+      fbClientRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
-  }, [applyServerProfile]);
+  }, []);
 
-  // Escape opens online match menu (never pauses remote players!)
+  // Escape menu handling
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
-        if (showMigration) {
-          setShowMigration(false);
-          return;
-        }
-        if (showMultiplayer) {
-          setShowMultiplayer(false);
-          return;
-        }
-        if (showArmory) {
-          setShowArmory(false);
-          return;
-        }
-        if (screen === 'playing') {
-          setScreen('paused');
-        } else if (screen === 'paused') {
-          setScreen('playing');
-        }
-      }
+      if (e.code !== 'Escape') return;
+      if (showMigration) setShowMigration(false);
+      else if (showMultiplayer) setShowMultiplayer(false);
+      else if (showArmory) setShowArmory(false);
+      else if (screen === 'playing') setScreen('paused');
+      else if (screen === 'paused') setScreen('playing');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [screen, showArmory, showMigration, showMultiplayer]);
 
-  const handleUpdateName = (name: string) => {
-    const clean = name.trim().slice(0, 18) || 'مقاتل';
-    setPlayerName(clean);
+  const handleGoogleSignIn = async () => {
+    soundEngine.playClick();
+    setAuthLoading(true);
+    setAuthError(null);
     try {
-      window.localStorage.setItem(PLAYER_NAME_KEY, clean);
-    } catch {
-      // ignore
+      const user = await signInWithGoogleAccount();
+      const profile = await loadOrCreateCloudProfile(user);
+      setAuthUser(user);
+      applyCloudProfile(profile);
+      setMpStatus('connected');
+    } catch (err) {
+      setAuthError(diagnoseFirebaseError(err));
+    } finally {
+      setAuthLoading(false);
     }
-    mpClientRef.current?.updateName(clean);
   };
 
-  const handleQuickMatch = (mode: OnlineMatchMode, arenaId?: ArenaId, name?: string) => {
+  const handleSignOut = async () => {
+    soundEngine.playClick();
+    await fbClientRef.current?.leaveRoom();
+    engineRef.current?.returnToTitle();
+    await signOutAccount();
+    setMpRoom(null);
+    setMatchResult(null);
+    setShowMultiplayer(false);
+    setShowArmory(false);
+    setScreen('title');
+  };
+
+  const handleCreateRoom = async (arenaId: ArenaId, team: TeamId) => {
     soundEngine.playClick();
     setMpError(null);
-    mpClientRef.current?.quickMatch(mode, arenaId ?? saveRef.current.settings.preferredArena, name || playerName);
-    setShowMultiplayer(true);
+    setMpLoading(true);
+    setSelectedTeam(team);
+    try {
+      const code = await fbClientRef.current?.createRoom(arenaId, team, getCurrentLoadout());
+      if (code) {
+        setShowMultiplayer(true);
+      }
+    } finally {
+      setMpLoading(false);
+    }
+  };
+
+  const handleJoinRoom = async (code: string, team: TeamId) => {
+    soundEngine.playClick();
+    setMpError(null);
+    setMpLoading(true);
+    setSelectedTeam(team);
+    try {
+      await fbClientRef.current?.joinRoom(code, team, getCurrentLoadout());
+    } finally {
+      setMpLoading(false);
+    }
   };
 
   const handleLeaveToTitle = () => {
-    mpClientRef.current?.leaveRoom();
+    void fbClientRef.current?.leaveRoom();
     engineRef.current?.returnToTitle();
     setMatchResult(null);
+    setMpRoom(null);
     setScreen('title');
+  };
+
+  const updateUiPrefs = (patch: Partial<SaveData['settings']>) => {
+    const nextPrefs = { ...prefsRef.current, ...patch };
+    prefsRef.current = nextPrefs;
+    saveUiPrefs(nextPrefs);
+    const nextSave = { ...saveRef.current, settings: nextPrefs };
+    saveRef.current = nextSave;
+    setSave(nextSave);
   };
 
   const handleToggleCamera = async () => {
     soundEngine.playClick();
-    const next = !hud.cameraActive;
-    const enabled = await engineRef.current?.setCameraEnabled(next);
-    updateSave((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, useCamera: Boolean(enabled) },
-    }));
+    const enabled = await engineRef.current?.setCameraEnabled(!hud.cameraActive);
+    updateUiPrefs({ useCamera: Boolean(enabled) });
   };
 
   const handleToggleGyro = async () => {
     soundEngine.playClick();
-    const next = !hud.gyroActive;
-    const enabled = await engineRef.current?.setGyroEnabled(next);
-    updateSave((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, useGyro: Boolean(enabled) },
-    }));
+    const enabled = await engineRef.current?.setGyroEnabled(!hud.gyroActive);
+    updateUiPrefs({ useGyro: Boolean(enabled) });
   };
 
   const handleToggleMute = () => {
-    const nextMuted = !saveRef.current.settings.muted;
+    const nextMuted = !prefsRef.current.muted;
     soundEngine.muted = nextMuted;
     if (!nextMuted) soundEngine.playClick();
-    updateSave((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, muted: nextMuted },
-    }));
+    updateUiPrefs({ muted: nextMuted });
   };
 
-  // Shop mutations validated authoritatively on server
+  // Cloud-validated shop mutations (Firestore transactions)
+  const runShopAction = async (fn: (user: User) => Promise<PlayerCloudProfile>) => {
+    const user = authUserRef.current;
+    if (!user) return;
+    try {
+      const updated = await fn(user);
+      applyCloudProfile(updated);
+    } catch (err) {
+      setShopNotice(diagnoseFirebaseError(err));
+      window.setTimeout(() => setShopNotice(null), 4000);
+    }
+  };
+
   const handleBuyWeapon = (wid: WeaponId) => {
     soundEngine.playWaveClear();
-    mpClientRef.current?.buyScifi(wid);
+    void runShopAction((user) => buyScifiWeaponCloud(user, wid));
   };
 
   const handleEquipWeapon = (wid: WeaponId) => {
     soundEngine.playClick();
-    mpClientRef.current?.equipScifi(wid);
+    void runShopAction((user) => equipScifiWeaponCloud(user, wid));
   };
 
   const handleUpgradeWeapon = (wid: WeaponId, stat: 'damage' | 'fireRate' | 'mag') => {
     soundEngine.playReload();
-    mpClientRef.current?.upgradeScifi(wid, stat);
+    void runShopAction((user) => upgradeScifiWeaponCloud(user, wid, stat));
   };
 
   const handleBuyRealisticWeapon = (weaponId: string) => {
     soundEngine.playWaveClear();
-    mpClientRef.current?.buyRealistic(weaponId);
+    void runShopAction((user) => buyRealisticWeaponCloud(user, weaponId));
   };
 
   const handleEquipRealisticWeapon = (weaponId: string) => {
     soundEngine.playClick();
-    mpClientRef.current?.equipRealistic(weaponId);
+    void runShopAction((user) => equipRealisticWeaponCloud(user, weaponId));
   };
 
   const handleUpgradeRealisticWeapon = (weaponId: string, stat: 'damage' | 'fireRate' | 'mag') => {
     soundEngine.playReload();
-    mpClientRef.current?.upgradeRealistic(weaponId, stat);
+    void runShopAction((user) => upgradeRealisticWeaponCloud(user, weaponId, stat));
   };
 
   return (
@@ -539,22 +663,51 @@ export default function App() {
       {/* Isolated WebGL Canvas Container */}
       <div ref={mountRef} className="fixed inset-0 w-full h-full z-10" />
 
-      {/* Title Screen (Online Multiplayer ONLY — zero solo buttons!) */}
-      {screen === 'title' && (
+      {/* Shop / Cloud error toast */}
+      {shopNotice && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md hud-panel-red chamfer-btn px-4 py-2.5 text-xs text-rose-100 text-center">
+          {shopNotice}
+        </div>
+      )}
+
+      {/* Official Google Sign-In Gate (shown before entering game!) */}
+      {!authUser && (
+        <LoginScreen
+          initializing={!authReady}
+          loading={authLoading}
+          error={authError}
+          onGoogleSignIn={() => void handleGoogleSignIn()}
+        />
+      )}
+
+      {/* Post-Login Clean Main Menu */}
+      {authUser && screen === 'title' && (
         <TitleOverlay
           save={save}
+          playerName={playerName}
+          playerPhotoURL={playerPhotoURL}
+          selectedTeam={selectedTeam}
           cameraActive={hud.cameraActive}
-          webxrSupported={hud.webxrSupported}
           cameraNotice={cameraNotice}
-          connectionStatus={mpStatus}
-          pingMs={pingMs}
-          serverStats={serverStats}
-          onQuickMatchTdm={() => handleQuickMatch('tdm')}
-          onQuickMatchFfa={() => handleQuickMatch('ffa')}
-          onOpenMultiplayer={() => {
+          busyAction={mpLoading}
+          onSelectTeam={(t) => {
+            soundEngine.playClick();
+            setSelectedTeam(t);
+          }}
+          onOpenOnlineMultiplayer={() => {
             soundEngine.playClick();
             setMpError(null);
-            mpClientRef.current?.connect();
+            setMpFocus('create');
+            setShowMultiplayer(true);
+          }}
+          onCreateRoomNow={() => {
+            setMpFocus('create');
+            void handleCreateRoom(prefsRef.current.preferredArena, selectedTeam);
+          }}
+          onOpenJoinByCode={() => {
+            soundEngine.playClick();
+            setMpError(null);
+            setMpFocus('join');
             setShowMultiplayer(true);
           }}
           onOpenArmory={() => {
@@ -568,11 +721,12 @@ export default function App() {
           }}
           onToggleCamera={() => void handleToggleCamera()}
           onToggleMute={handleToggleMute}
+          onSignOut={() => void handleSignOut()}
         />
       )}
 
       {/* Active Online PvP Gameplay HUD */}
-      {screen === 'playing' && (
+      {authUser && screen === 'playing' && (
         <GameHUD
           hud={hud}
           unlockedWeapons={save.unlockedWeapons}
@@ -585,11 +739,11 @@ export default function App() {
           onEmp={() => engineRef.current?.triggerEmp()}
           onSelectWeapon={(wid) => {
             engineRef.current?.equipWeapon(wid);
-            mpClientRef.current?.equipScifi(wid);
+            void runShopAction((user) => equipScifiWeaponCloud(user, wid));
           }}
           onSelectRealistic={(rid) => {
             engineRef.current?.equipRealisticWeapon(rid);
-            mpClientRef.current?.equipRealistic(rid);
+            void runShopAction((user) => equipRealisticWeaponCloud(user, rid));
           }}
           onCycleWeapon={() => engineRef.current?.cycleWeapon(1)}
           onPause={() => setScreen('paused')}
@@ -608,23 +762,24 @@ export default function App() {
         />
       )}
 
-      {/* Online Match Menu (never freezes other players!) */}
-      {screen === 'paused' && (
+      {/* Pause Menu */}
+      {authUser && screen === 'paused' && (
         <PauseModal
           onResume={() => setScreen('playing')}
           onLeaveMatch={handleLeaveToTitle}
         />
       )}
 
-      {/* Online Match Result Modal */}
-      {(screen === 'victory' || screen === 'defeat') && matchResult && (
+      {/* Match Result Modal */}
+      {authUser && (screen === 'victory' || screen === 'defeat') && matchResult && (
         <ResultModal
           result={matchResult}
           winnerLabel={winnerLabel}
           onFindMatch={() => {
-            mpClientRef.current?.leaveRoom();
+            void fbClientRef.current?.leaveRoom();
             engineRef.current?.returnToTitle();
             setMatchResult(null);
+            setMpRoom(null);
             setScreen('title');
             setShowMultiplayer(true);
           }}
@@ -633,8 +788,8 @@ export default function App() {
         />
       )}
 
-      {/* Armory / Two Independent Shops (Sci-Fi + Realistic), server-validated */}
-      {showArmory && (
+      {/* Dual Weapon Shops (Sci-Fi + Realistic), synced to Cloud Firestore */}
+      {authUser && showArmory && (
         <ArmoryModal
           save={save}
           onClose={() => setShowArmory(false)}
@@ -647,36 +802,32 @@ export default function App() {
         />
       )}
 
-      {/* Online PvP Matchmaking & Private Room Lobby */}
-      {showMultiplayer && (
+      {/* Firebase Blue vs Red Rooms Lobby */}
+      {authUser && showMultiplayer && (
         <MultiplayerModal
           status={mpStatus}
-          pingMs={pingMs}
-          stats={serverStats}
           room={mpRoom}
-          playerId={mpPlayerId}
-          defaultName={playerName}
-          defaultArena={save.settings.preferredArena}
+          playerId={authUser.uid}
+          defaultArena={prefsRef.current.preferredArena}
+          defaultTeam={selectedTeam}
+          initialFocus={mpFocus}
+          loading={mpLoading}
           error={mpError}
           onClose={() => setShowMultiplayer(false)}
-          onUpdateName={handleUpdateName}
-          onQuickMatch={(mode, arenaId, name) => handleQuickMatch(mode, arenaId, name)}
-          onCreateRoom={(name, mode, arenaId, isPrivate, team?: TeamId) => {
-            setMpError(null);
-            mpClientRef.current?.createRoom(name, mode, arenaId, isPrivate, team);
-          }}
-          onJoinRoom={(code, name) => {
-            setMpError(null);
-            mpClientRef.current?.joinRoom(code, name);
-          }}
-          onLeaveRoom={() => mpClientRef.current?.leaveRoom()}
-          onSwitchTeam={(team: TeamId) => mpClientRef.current?.switchTeam(team)}
-          onSetArena={(arenaId: ArenaId) => {
-            mpClientRef.current?.setArena(arenaId);
+          onSelectTeam={(t) => setSelectedTeam(t)}
+          onCreateRoom={(arenaId, team) => void handleCreateRoom(arenaId, team)}
+          onJoinRoom={(code, team) => void handleJoinRoom(code, team)}
+          onLeaveRoom={() => void fbClientRef.current?.leaveRoom()}
+          onSwitchTeam={(t) => void fbClientRef.current?.switchTeam(t)}
+          onSetArena={(arenaId) => {
+            updateUiPrefs({ preferredArena: arenaId });
+            void fbClientRef.current?.setArena(arenaId);
             engineRef.current?.applyArena(arenaId);
           }}
-          onSetMode={(mode: OnlineMatchMode) => mpClientRef.current?.setMode(mode)}
-          onStartMatch={() => mpClientRef.current?.startMatch()}
+          onStartMatch={() => {
+            setMpLoading(true);
+            void fbClientRef.current?.startMatch().finally(() => setMpLoading(false));
+          }}
         />
       )}
 

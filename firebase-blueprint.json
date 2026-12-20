@@ -1,0 +1,104 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Google player profile with level/XP, credits, weapon shops inventory, upgrades, and PvP stats.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "credits": { "type": "number" },
+        "xp": { "type": "number" },
+        "unlockedWeapons": { "type": "array" },
+        "selectedWeapon": { "type": "string", "enum": ["laser", "shotgun", "ion", "plasma", "electric", "rocket", "boss"] },
+        "upgrades": { "type": "object" },
+        "activeLoadout": { "type": "string", "enum": ["scifi", "realistic"] },
+        "unlockedRealistic": { "type": "array" },
+        "selectedRealistic": { "type": "string", "maxLength": 64 },
+        "realisticUpgrades": { "type": "object" },
+        "totalKills": { "type": "number" },
+        "totalDeaths": { "type": "number" },
+        "totalWins": { "type": "number" },
+        "totalMatches": { "type": "number" },
+        "totalShotsFired": { "type": "number" },
+        "totalShotsHit": { "type": "number" },
+        "bestScore": { "type": "number" },
+        "achievements": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "photoURL",
+        "credits",
+        "xp",
+        "unlockedWeapons",
+        "selectedWeapon",
+        "upgrades",
+        "activeLoadout",
+        "unlockedRealistic",
+        "selectedRealistic",
+        "realisticUpgrades",
+        "totalKills",
+        "totalDeaths",
+        "totalWins",
+        "totalMatches",
+        "totalShotsFired",
+        "totalShotsHit",
+        "bestScore",
+        "achievements",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeamRoom": {
+      "title": "TeamRoom",
+      "description": "Real-time Blue vs Red online multiplayer room (up to 8 authenticated human players, zero bots).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 4, "pattern": "^[A-Z0-9]{4}$" },
+        "arenaId": { "type": "string", "enum": ["room", "garden", "yard"] },
+        "hostId": { "type": "string", "maxLength": 128 },
+        "phase": { "type": "string", "enum": ["lobby", "playing", "ended"] },
+        "scoreLimit": { "type": "number" },
+        "blueScore": { "type": "number" },
+        "redScore": { "type": "number" },
+        "winnerTeam": { "type": "string", "enum": ["blue", "red"] },
+        "players": { "type": "object" },
+        "playerIds": { "type": "array" },
+        "killFeed": { "type": "array" },
+        "lastShot": { "type": "object" },
+        "lastEmp": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "arenaId",
+        "hostId",
+        "phase",
+        "scoreLimit",
+        "blueScore",
+        "redScore",
+        "winnerTeam",
+        "players",
+        "playerIds",
+        "killFeed",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private player profile synced across devices for Google-authenticated users."
+    },
+    "/lw_team_rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/TeamRoom" },
+      "description": "Real-time Blue vs Red team PvP rooms keyed by 4-character shareable room code."
+    }
+  }
+}

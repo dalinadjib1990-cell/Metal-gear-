@@ -1,0 +1,313 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 4 && code.matches('^[A-Z0-9]{4}$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'photoURL',
+          'credits',
+          'xp',
+          'unlockedWeapons',
+          'selectedWeapon',
+          'upgrades',
+          'activeLoadout',
+          'unlockedRealistic',
+          'selectedRealistic',
+          'realisticUpgrades',
+          'totalKills',
+          'totalDeaths',
+          'totalWins',
+          'totalMatches',
+          'totalShotsFired',
+          'totalShotsHit',
+          'bestScore',
+          'achievements',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'photoURL',
+          'credits',
+          'xp',
+          'unlockedWeapons',
+          'selectedWeapon',
+          'upgrades',
+          'activeLoadout',
+          'unlockedRealistic',
+          'selectedRealistic',
+          'realisticUpgrades',
+          'totalKills',
+          'totalDeaths',
+          'totalWins',
+          'totalMatches',
+          'totalShotsFired',
+          'totalShotsHit',
+          'bestScore',
+          'achievements',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 40
+        && data.photoURL is string
+        && data.photoURL.size() <= 512
+        && data.credits is number
+        && data.credits >= 0
+        && data.credits <= 10000000
+        && data.xp is number
+        && data.xp >= 0
+        && data.xp <= 10000000
+        && data.unlockedWeapons is list
+        && data.unlockedWeapons.size() >= 1
+        && data.unlockedWeapons.size() <= 10
+        && data.unlockedWeapons[0] is string
+        && data.selectedWeapon is string
+        && data.selectedWeapon in ['laser', 'shotgun', 'ion', 'plasma', 'electric', 'rocket', 'boss']
+        && data.upgrades is map
+        && data.activeLoadout is string
+        && data.activeLoadout in ['scifi', 'realistic']
+        && data.unlockedRealistic is list
+        && data.unlockedRealistic.size() >= 1
+        && data.unlockedRealistic.size() <= 60
+        && data.unlockedRealistic[0] is string
+        && data.selectedRealistic is string
+        && data.selectedRealistic.size() >= 1
+        && data.selectedRealistic.size() <= 64
+        && data.realisticUpgrades is map
+        && data.totalKills is number && data.totalKills >= 0
+        && data.totalDeaths is number && data.totalDeaths >= 0
+        && data.totalWins is number && data.totalWins >= 0
+        && data.totalMatches is number && data.totalMatches >= 0
+        && data.totalShotsFired is number && data.totalShotsFired >= 0
+        && data.totalShotsHit is number && data.totalShotsHit >= 0
+        && data.bestScore is number && data.bestScore >= 0
+        && data.achievements is list && data.achievements.size() <= 50;
+    }
+
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'code',
+          'arenaId',
+          'hostId',
+          'phase',
+          'scoreLimit',
+          'blueScore',
+          'redScore',
+          'winnerTeam',
+          'players',
+          'playerIds',
+          'killFeed',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code',
+          'arenaId',
+          'hostId',
+          'phase',
+          'scoreLimit',
+          'blueScore',
+          'redScore',
+          'winnerTeam',
+          'players',
+          'playerIds',
+          'killFeed',
+          'lastShot',
+          'lastEmp',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.code is string
+        && data.code == roomCode
+        && data.arenaId is string
+        && data.arenaId in ['room', 'garden', 'yard']
+        && data.hostId is string
+        && data.hostId.size() <= 128
+        && data.phase is string
+        && data.phase in ['lobby', 'playing', 'ended']
+        && data.scoreLimit is number
+        && data.scoreLimit >= 5
+        && data.scoreLimit <= 30
+        && data.blueScore is number
+        && data.blueScore >= 0
+        && data.blueScore <= 50
+        && data.redScore is number
+        && data.redScore >= 0
+        && data.redScore <= 50
+        && (data.winnerTeam == null || data.winnerTeam in ['blue', 'red'])
+        && data.players is map
+        && data.players.size() <= 8
+        && data.playerIds is list
+        && data.playerIds.size() <= 8
+        && (data.playerIds.size() == 0 || data.playerIds[0] is string)
+        && data.killFeed is list
+        && data.killFeed.size() <= 12
+        && (!('lastShot' in data) || data.lastShot == null || data.lastShot is map)
+        && (!('lastEmp' in data) || data.lastEmp == null || data.lastEmp is map);
+    }
+
+    // Authenticated user profiles (private to owner only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().credits == 600
+        && incoming().xp == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'credits',
+          'xp',
+          'unlockedWeapons',
+          'selectedWeapon',
+          'upgrades',
+          'activeLoadout',
+          'unlockedRealistic',
+          'selectedRealistic',
+          'realisticUpgrades',
+          'totalKills',
+          'totalDeaths',
+          'totalWins',
+          'totalMatches',
+          'totalShotsFired',
+          'totalShotsHit',
+          'bestScore',
+          'achievements',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Real-time Blue vs Red online multiplayer rooms
+    match /lw_team_rooms/{roomCode} {
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.playerIds;
+      allow create: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().hostId == request.auth.uid
+        && incoming().phase == 'lobby'
+        && incoming().blueScore == 0
+        && incoming().redScore == 0
+        && incoming().winnerTeam == null
+        && incoming().playerIds == [request.auth.uid]
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Join room (must not exceed 8 players, cannot join ended room)
+          (
+            existing().phase != 'ended'
+            && !(request.auth.uid in existing().playerIds)
+            && request.auth.uid in incoming().playerIds
+            && incoming().playerIds.size() <= 8
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['players', 'playerIds', 'updatedAt'])
+          )
+          ||
+          // Action 2: Leave room (any member, including after match ends)
+          (
+            request.auth.uid in existing().playerIds
+            && !(request.auth.uid in incoming().playerIds)
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['players', 'playerIds', 'hostId', 'updatedAt'])
+          )
+          ||
+          // Action 3: Host changes arena in lobby
+          (
+            existing().phase == 'lobby'
+            && existing().hostId == request.auth.uid
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['arenaId', 'updatedAt'])
+          )
+          ||
+          // Action 4: Host starts match (>= 2 real human players required)
+          (
+            existing().phase == 'lobby'
+            && existing().hostId == request.auth.uid
+            && incoming().phase == 'playing'
+            && existing().playerIds.size() >= 2
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'phase',
+              'blueScore',
+              'redScore',
+              'winnerTeam',
+              'killFeed',
+              'players',
+              'playerIds',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action 5: Member updates own pose/loadout/team/respawn or combat event (shot/EMP/kill)
+          (
+            existing().phase != 'ended'
+            && request.auth.uid in existing().playerIds
+            && (incoming().updatedAt == request.time || incoming().updatedAt == existing().updatedAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'players',
+              'blueScore',
+              'redScore',
+              'killFeed',
+              'lastShot',
+              'lastEmp',
+              'phase',
+              'winnerTeam',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && request.auth.uid in existing().playerIds
+        && existing().playerIds.size() <= 1;
+    }
+  }
+}
