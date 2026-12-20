@@ -19,6 +19,8 @@ import {
   GameMode,
   HudSnapshot,
   RadarBlip,
+  TeamId,
+  TeamRoomState,
   WeaponId,
   WeaponUpgradeState,
 } from '../types/game';
@@ -123,6 +125,8 @@ export interface EngineCallbacks {
   onMpHit?: (enemyId: number, damage: number, isCrit: boolean) => void;
   onMpEmp?: () => void;
   onMpHurt?: (hp: number) => void;
+  onTeamPose?: (x: number, z: number, yaw: number, weaponId: WeaponId) => void;
+  onTeamHit?: (victimId: string, damage: number) => void;
 }
 
 export interface StartMatchOptions {
@@ -245,6 +249,40 @@ export class LaserWarsEngine {
   private weaponRecoil = 0;
   private weaponBobTime = 0;
 
+  // Light War-style 6-axis weapon spring physics & phone rotation inertia
+  private recoilPosZ = 0;
+  private recoilVelZ = 0;
+  private recoilPitch = 0;
+  private recoilVelPitch = 0;
+  private recoilYaw = 0;
+  private recoilVelYaw = 0;
+  private recoilRoll = 0;
+  private recoilVelRoll = 0;
+  private swayLagX = 0;
+  private swayLagY = 0;
+  private swayBankRoll = 0;
+  private prevYaw = 0;
+  private prevPitch = 0;
+  private gyroGamma = 0;
+  private gyroBaseGamma: number | null = null;
+
+  // Smooth holster-swap-raise weapon switch animation
+  private pendingWeaponId: WeaponId | null = null;
+  private weaponSwitchTimer = 0;
+  private weaponSwitchPhase: 'none' | 'drop' | 'raise' = 'none';
+
+  // Red camera-view enemy threat lighting
+  private threatLight: THREE.PointLight | null = null;
+  private enemyInFov = false;
+  private fovThreatLevel = 0;
+  private _frustum = new THREE.Frustum();
+  private _projScreenMatrix = new THREE.Matrix4();
+
+  // Firebase Team vs Team PvP state
+  private teamRoom: TeamRoomState | null = null;
+  private teamPlayerId: string | null = null;
+  private teamPlayerMeshes = new Map<string, { bundle: EnemyMeshBundle; team: TeamId; targetPos: THREE.Vector3; targetYaw: number; alive: boolean; name: string }>();
+
   // Stats & feedback
   private score = 0;
   private combo = 0;
@@ -357,6 +395,10 @@ export class LaserWarsEngine {
     this.weaponPivot = new THREE.Group();
     this.weaponPivot.position.set(0.32, -0.26, -0.44);
     this.camera.add(this.weaponPivot);
+    // Subtle crimson alert reflection light on gun metal when an enemy enters camera FOV
+    this.threatLight = new THREE.PointLight(0xff1e3c, 0, 2.8);
+    this.threatLight.position.set(-0.22, 0.25, -0.35);
+    this.camera.add(this.threatLight);
     this.scene.add(this.camera);
 
     // 3-point Sci-Fi studio lighting rig
@@ -884,20 +926,106 @@ export class LaserWarsEngine {
     this.dashCooldown = 0;
     this.yaw = 0;
     this.pitch = 0.02;
+    this.prevYaw = 0;
+    this.prevPitch = 0.02;
     this.targetYaw = 0;
     this.targetPitch = 0.02;
+    this.recoilPosZ = 0;
+    this.recoilVelZ = 0;
+    this.recoilPitch = 0;
+    this.recoilVelPitch = 0;
+    this.recoilYaw = 0;
+    this.recoilVelYaw = 0;
+    this.recoilRoll = 0;
+    this.recoilVelRoll = 0;
+    this.swayLagX = 0;
+    this.swayLagY = 0;
+    this.swayBankRoll = 0;
+    this.gyroBaseGamma = null;
+    this.weaponSwitchPhase = 'none';
+    this.pendingWeaponId = null;
+    this.enemyInFov = false;
+    this.fovThreatLevel = 0;
     this.camera.position.copy(this.playerPos);
     this.camera.rotation.set(this.pitch, this.yaw, 0);
     this.weaponPivot.visible = true;
 
-    this.equipWeapon(opts.weaponId);
+    this.weaponId = opts.weaponId;
+    this.equipWeaponVisual(opts.weaponId);
+    const startStats = computeWeaponStats(opts.weaponId, this.upgrades[opts.weaponId]);
+    this.ammo = startStats.magSize;
     this.phase = 'playing';
-    if (opts.mode !== 'multiplayer') {
+    if (opts.mode === 'campaign' || opts.mode === 'survival' || opts.mode === 'daily') {
       this.startWave(1);
+    } else if (opts.mode === 'team_pvp') {
+      this.triggerWaveBanner('معركة الفرق المباشرة — Firebase PvP');
     } else {
       this.triggerWaveBanner('معركة جماعية — الموجة 1');
     }
     this.emitHud();
+  }
+
+  public syncTeamRoom(room: TeamRoomState | null, myPlayerId: string | null): void {
+    this.teamRoom = room;
+    this.teamPlayerId = myPlayerId;
+    if (!room || this.mode !== 'team_pvp') return;
+
+    const incoming = new Set(Object.keys(room.players));
+    for (const [pid, avatar] of this.teamPlayerMeshes.entries()) {
+      if (!incoming.has(pid) || pid === myPlayerId) {
+        this.worldGroup.remove(avatar.bundle.group);
+        this.teamPlayerMeshes.delete(pid);
+      }
+    }
+
+    const me = myPlayerId ? room.players[myPlayerId] : null;
+    if (me) {
+      this.hp = me.hp;
+      this.kills = me.kills;
+      this.score = me.kills * 100;
+      if (!me.alive && me.respawnAt > 0 && Date.now() >= me.respawnAt) {
+        // Trigger respawn notification handled by App
+      }
+    }
+
+    for (const p of Object.values(room.players)) {
+      if (p.id === myPlayerId) continue;
+      let avatar = this.teamPlayerMeshes.get(p.id);
+      if (!avatar) {
+        const bundle = createEnemyModel('assault');
+        // Tint team armor distinctly (Electric Blue vs Crimson Red)
+        const tint = p.team === 'blue' ? 0x00b4ff : 0xff2e54;
+        for (const m of bundle.bodyMaterials) {
+          m.color.setHex(tint);
+          m.emissive.setHex(tint);
+          m.emissiveIntensity = 0.22;
+        }
+        bundle.telegraphMaterial.color.setHex(tint);
+        bundle.telegraphMaterial.emissive.setHex(tint);
+        bundle.hitMeshes.forEach((hm) => {
+          hm.userData.teamPlayerId = p.id;
+          hm.userData.teamId = p.team;
+        });
+        bundle.group.position.set(p.x, p.y, p.z);
+        this.worldGroup.add(bundle.group);
+        avatar = {
+          bundle,
+          team: p.team,
+          targetPos: new THREE.Vector3(p.x, p.y, p.z),
+          targetYaw: p.yaw,
+          alive: p.alive,
+          name: p.name,
+        };
+        this.teamPlayerMeshes.set(p.id, avatar);
+      } else {
+        avatar.targetPos.set(p.x, p.y, p.z);
+        avatar.targetYaw = p.yaw;
+        avatar.alive = p.alive;
+        avatar.team = p.team;
+        avatar.bundle.group.visible = p.alive;
+        avatar.bundle.hpBarFill.scale.x = Math.max(0.01, p.hp / (p.maxHp || 100));
+      }
+    }
   }
 
   public syncMultiplayerRoom(room: MpRoomState, myPlayerId: string | null): void {
@@ -1070,15 +1198,23 @@ export class LaserWarsEngine {
 
   public equipWeapon(wid: WeaponId): void {
     if (!this.unlockedWeapons.includes(wid)) return;
-    this.weaponId = wid;
-    this.equipWeaponVisual(wid);
-    const stats = computeWeaponStats(wid, this.upgrades[wid]);
-    this.ammo = stats.magSize;
+    if (wid === this.weaponId && this.weaponSwitchPhase === 'none') return;
+    // Start crisp holster-drop-swap-raise animation
+    this.pendingWeaponId = wid;
+    this.weaponSwitchPhase = 'drop';
+    this.weaponSwitchTimer = 0.14;
     this.isReloading = false;
     this.reloadTimer = 0;
-    this.fireCooldown = 0.14;
+    this.fireCooldown = 0.28;
     soundEngine.playClick();
     this.emitHud();
+  }
+
+  public cycleWeapon(dir: 1 | -1 = 1): void {
+    if (this.unlockedWeapons.length <= 1) return;
+    const idx = this.unlockedWeapons.indexOf(this.weaponId);
+    const next = (idx + dir + this.unlockedWeapons.length) % this.unlockedWeapons.length;
+    this.equipWeapon(this.unlockedWeapons[next]);
   }
 
   public setFiring(active: boolean): void {
@@ -1264,12 +1400,28 @@ export class LaserWarsEngine {
     this.shotsFired += 1;
     this.muzzleFlashTimer = 0.075;
     this.weaponRecoil = Math.min(0.24, this.weaponRecoil + stats.recoil * 1.9);
-    this.shakeIntensity = Math.max(this.shakeIntensity, stats.recoil * 1.4);
+    // Multi-axis spring kick impulse tailored per gun (Light War feel!)
+    const aimScale = this.isAiming ? 0.58 : 1;
+    const kickMult =
+      this.weaponId === 'sniper' ? 2.45 : this.weaponId === 'plasma' ? 1.95 : this.weaponId === 'electric' ? 1.05 : 1.25;
+    this.recoilVelZ += stats.recoil * 18 * kickMult * aimScale;
+    this.recoilVelPitch += stats.recoil * 26 * kickMult * aimScale;
+    this.recoilVelYaw += (Math.random() - 0.5) * stats.recoil * 12 * kickMult * aimScale;
+    this.recoilVelRoll += (Math.random() > 0.5 ? 1 : -1) * stats.recoil * 14 * aimScale;
+    this.shakeIntensity = Math.max(this.shakeIntensity, stats.recoil * 1.85 * aimScale);
+
+    // Subtle crisp tactile vibration on Android phones
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      if (this.weaponId === 'sniper') navigator.vibrate([55, 20, 30]);
+      else if (this.weaponId === 'plasma') navigator.vibrate([38, 16, 20]);
+      else if (this.weaponId === 'electric') navigator.vibrate(14);
+      else navigator.vibrate(20);
+    }
 
     if (this.currentWeaponView) {
       this.currentWeaponView.flashSprite.visible = true;
       this.currentWeaponView.flashSprite.material.rotation = Math.random() * Math.PI * 2;
-      this.currentWeaponView.muzzleLight.intensity = 6.5;
+      this.currentWeaponView.muzzleLight.intensity = 7.2;
     }
 
     soundEngine.playWeaponFire(this.weaponId);
@@ -1302,13 +1454,33 @@ export class LaserWarsEngine {
       }
     }
 
-    const hits = this.raycaster.intersectObjects(liveHitMeshes, false);
+    // In Firebase Team vs Team mode, also raycast against opposing team players!
+    const teamHitMeshes: THREE.Object3D[] = [];
+    if (this.mode === 'team_pvp' && this.teamRoom && this.teamPlayerId) {
+      const myTeam = this.teamRoom.players[this.teamPlayerId]?.team;
+      for (const avatar of this.teamPlayerMeshes.values()) {
+        if (!avatar.alive || avatar.team === myTeam) continue;
+        teamHitMeshes.push(...avatar.bundle.hitMeshes);
+      }
+    }
+
+    const hits = this.raycaster.intersectObjects([...liveHitMeshes, ...teamHitMeshes], false);
     const hitEnemyList: Array<{ enemy: ActiveEnemy; point: THREE.Vector3; isCrit: boolean }> = [];
+    let hitTeamPlayer: { id: string; point: THREE.Vector3; isCrit: boolean } | null = null;
 
     if (hits.length > 0) {
       const seen = new Set<number>();
       for (const h of hits) {
         if (h.distance > maxHitDist + 0.15) continue;
+        const tpId = h.object.userData.teamPlayerId as string | undefined;
+        if (tpId) {
+          hitTeamPlayer = {
+            id: tpId,
+            point: h.point.clone(),
+            isCrit: Boolean(h.object.userData.isCrit),
+          };
+          break;
+        }
         const enemy = meshToEnemy.get(h.object);
         if (!enemy || seen.has(enemy.id)) continue;
         seen.add(enemy.id);
@@ -1319,7 +1491,10 @@ export class LaserWarsEngine {
         });
         if (!stats.piercing) break;
       }
-      if (hitEnemyList.length > 0) {
+      if (hitTeamPlayer) {
+        this.lastRayHitType = hitTeamPlayer.isCrit ? 'mesh_crit' : 'mesh_hit';
+        this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
+      } else if (hitEnemyList.length > 0) {
         this.lastRayHitType = hitEnemyList[0].isCrit ? 'mesh_crit' : 'mesh_hit';
         this.lastRayHitDist = Number(hits[0].distance.toFixed(2));
       } else {
@@ -1382,7 +1557,16 @@ export class LaserWarsEngine {
       .clone()
       .add(shotDir.multiplyScalar(maxHitDist));
 
-    if (hitEnemyList.length > 0) {
+    if (hitTeamPlayer) {
+      beamEnd = hitTeamPlayer.point.clone();
+      this.shotsHit += 1;
+      const dmg = hitTeamPlayer.isCrit ? Math.round(stats.damage * 1.6) : stats.damage;
+      this.spawnBurst(hitTeamPlayer.point, cfg.colorHex, hitTeamPlayer.isCrit ? 14 : 9);
+      this.hitMarker = hitTeamPlayer.isCrit ? 'crit' : 'hit';
+      this.hitMarkerSeq += 1;
+      soundEngine.playHit(hitTeamPlayer.isCrit);
+      this.callbacks.onTeamHit?.(hitTeamPlayer.id, dmg);
+    } else if (hitEnemyList.length > 0) {
       beamEnd = hitEnemyList[hitEnemyList.length - 1].point.clone();
       this.shotsHit += 1;
 
@@ -1764,6 +1948,10 @@ export class LaserWarsEngine {
       this.scene.remove(bolt.mesh);
     }
     this.enemyBolts = [];
+    for (const avatar of this.teamPlayerMeshes.values()) {
+      this.worldGroup.remove(avatar.bundle.group);
+    }
+    this.teamPlayerMeshes.clear();
   }
 
   private scheduleNextFrame(): void {
@@ -2023,19 +2211,90 @@ export class LaserWarsEngine {
       this.tryFire();
     }
 
-    // Weapon animation + dynamic muzzle light decay + plasma coil rotation
+    // 6-axis Light War spring-damper weapon physics (recoil kick, phone tilt/roll, angular inertia!)
     this.weaponBobTime += dt * (moveMag > 0.1 ? 2.4 : 1);
     this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 15, dt);
+
+    // Angular rotation velocity from phone gyro / touch drag / mouse look
+    const dyaw = (this.yaw - this.prevYaw) / Math.max(0.008, dt);
+    const dpitch = (this.pitch - this.prevPitch) / Math.max(0.008, dt);
+    this.prevYaw = this.yaw;
+    this.prevPitch = this.pitch;
+
+    const targetLagX = THREE.MathUtils.clamp(dyaw * 0.018, -0.095, 0.095);
+    const targetLagY = THREE.MathUtils.clamp(-dpitch * 0.016, -0.065, 0.065);
+    const targetBank = THREE.MathUtils.clamp(
+      -dyaw * 0.055 + ix * -0.08 + THREE.MathUtils.degToRad(this.gyroGamma) * 0.35,
+      -0.28,
+      0.28,
+    );
+    this.swayLagX = THREE.MathUtils.damp(this.swayLagX, targetLagX, 9.5, dt);
+    this.swayLagY = THREE.MathUtils.damp(this.swayLagY, targetLagY, 9.5, dt);
+    this.swayBankRoll = THREE.MathUtils.damp(this.swayBankRoll, targetBank, 8.5, dt);
+
+    // Damped spring integration for realistic muzzle climb, kickback, & shake recovery
+    const stiffness = 195;
+    const damping = 18;
+    const stepSpring = (pos: number, vel: number) => {
+      const acc = -stiffness * pos - damping * vel;
+      const nVel = vel + acc * dt;
+      return { pos: pos + nVel * dt, vel: nVel };
+    };
+    const sz = stepSpring(this.recoilPosZ, this.recoilVelZ);
+    this.recoilPosZ = THREE.MathUtils.clamp(sz.pos, -0.06, 0.22);
+    this.recoilVelZ = sz.vel;
+    const sp = stepSpring(this.recoilPitch, this.recoilVelPitch);
+    this.recoilPitch = THREE.MathUtils.clamp(sp.pos, -0.1, 0.38);
+    this.recoilVelPitch = sp.vel;
+    const sy = stepSpring(this.recoilYaw, this.recoilVelYaw);
+    this.recoilYaw = THREE.MathUtils.clamp(sy.pos, -0.18, 0.18);
+    this.recoilVelYaw = sy.vel;
+    const sr = stepSpring(this.recoilRoll, this.recoilVelRoll);
+    this.recoilRoll = THREE.MathUtils.clamp(sr.pos, -0.22, 0.22);
+    this.recoilVelRoll = sr.vel;
+
+    // Smooth holster-drop-swap-raise weapon switch animation
+    let switchDropY = 0;
+    let switchRoll = 0;
+    if (this.weaponSwitchPhase === 'drop') {
+      this.weaponSwitchTimer -= dt;
+      const t = 1 - Math.max(0, this.weaponSwitchTimer / 0.14);
+      switchDropY = -0.34 * t * t;
+      switchRoll = 0.42 * t;
+      if (this.weaponSwitchTimer <= 0 && this.pendingWeaponId) {
+        this.weaponId = this.pendingWeaponId;
+        this.equipWeaponVisual(this.weaponId);
+        const wStats = computeWeaponStats(this.weaponId, this.upgrades[this.weaponId]);
+        this.ammo = wStats.magSize;
+        this.pendingWeaponId = null;
+        this.weaponSwitchPhase = 'raise';
+        this.weaponSwitchTimer = 0.18;
+      }
+    } else if (this.weaponSwitchPhase === 'raise') {
+      this.weaponSwitchTimer -= dt;
+      const t = Math.max(0, this.weaponSwitchTimer / 0.18);
+      switchDropY = -0.34 * t * t;
+      switchRoll = -0.28 * t;
+      if (this.weaponSwitchTimer <= 0) {
+        this.weaponSwitchPhase = 'none';
+      }
+    }
+
     const reloadTilt = this.isReloading ? Math.sin(Math.min(1, this.reloadTimer) * Math.PI) * 0.58 : 0;
     const aimX = this.isAiming ? 0.02 : 0.32;
     const aimY = this.isAiming ? -0.18 : -0.26;
     const aimZ = this.isAiming ? -0.34 : -0.44;
+    const swayScale = this.isAiming ? 0.32 : 1;
     this.weaponPivot.position.set(
-      aimX + Math.sin(this.weaponBobTime * 2.2) * (moveMag > 0.1 ? 0.012 : 0.004) * (this.isAiming ? 0.35 : 1),
-      aimY + Math.cos(this.weaponBobTime * 4.4) * (moveMag > 0.1 ? 0.01 : 0.004) * (this.isAiming ? 0.35 : 1) - reloadTilt * 0.16,
-      aimZ + this.weaponRecoil * 0.22,
+      aimX + this.swayLagX * swayScale + Math.sin(this.weaponBobTime * 2.2) * (moveMag > 0.1 ? 0.014 : 0.004) * swayScale,
+      aimY + this.swayLagY * swayScale + Math.cos(this.weaponBobTime * 4.4) * (moveMag > 0.1 ? 0.012 : 0.004) * swayScale - reloadTilt * 0.16 + switchDropY,
+      aimZ + this.recoilPosZ,
     );
-    this.weaponPivot.rotation.set(this.weaponRecoil * (this.isAiming ? 0.45 : 0.85) - reloadTilt * 0.55, 0, reloadTilt * 0.25);
+    this.weaponPivot.rotation.set(
+      this.recoilPitch - reloadTilt * 0.55 + this.swayLagY * 0.9 * swayScale,
+      this.recoilYaw - this.swayLagX * 1.15 * swayScale,
+      this.swayBankRoll * swayScale + this.recoilRoll + reloadTilt * 0.25 + switchRoll,
+    );
 
     if (this.currentWeaponView) {
       if (this.currentWeaponView.coilPart) {
@@ -2044,8 +2303,8 @@ export class LaserWarsEngine {
       if (this.currentWeaponView.slidePart) {
         this.currentWeaponView.slidePart.position.z = THREE.MathUtils.damp(
           this.currentWeaponView.slidePart.position.z,
-          -0.34 + this.weaponRecoil * 0.28,
-          20,
+          -0.34 + Math.max(this.weaponRecoil * 0.28, this.recoilPosZ * 0.55),
+          22,
           dt,
         );
       }
@@ -2064,8 +2323,30 @@ export class LaserWarsEngine {
       }
     }
 
-    // Wave spawning (single-player)
-    if (this.mode !== 'multiplayer') {
+    // Smooth remote team avatars & push local pose to Firebase
+    if (this.mode === 'team_pvp') {
+      this.callbacks.onTeamPose?.(this.playerPos.x, this.playerPos.z, this.yaw, this.weaponId);
+      for (const avatar of this.teamPlayerMeshes.values()) {
+        if (!avatar.alive) continue;
+        const p = avatar.bundle.group.position;
+        const prevX = p.x;
+        const prevZ = p.z;
+        p.x = THREE.MathUtils.damp(p.x, avatar.targetPos.x, 9, dt);
+        p.z = THREE.MathUtils.damp(p.z, avatar.targetPos.z, 9, dt);
+        avatar.bundle.group.rotation.y = THREE.MathUtils.damp(
+          avatar.bundle.group.rotation.y,
+          avatar.targetYaw,
+          10,
+          dt,
+        );
+        const spd = Math.hypot(p.x - prevX, p.z - prevZ) / Math.max(0.01, dt);
+        this.animateMechLimbs(avatar.bundle, time * 5.2, spd, time);
+        avatar.bundle.hpBarHolder.lookAt(this.camera.position);
+      }
+    }
+
+    // Wave spawning (single-player only)
+    if (this.mode !== 'multiplayer' && this.mode !== 'team_pvp') {
       if (this.waveSpawnQueue.length > 0 && this.enemies.filter((e) => !e.dead).length < 7) {
         this.spawnTimer -= dt;
         if (this.spawnTimer <= 0) {
@@ -2370,19 +2651,62 @@ export class LaserWarsEngine {
       if (this.popups[i].life <= 0) this.popups.splice(i, 1);
     }
 
-    // Reticle lock-on check (uses real WebXR camera pose when presenting)
+    // Reticle lock-on check + Red Camera-FOV Enemy Threat Detection!
     const lockCam = this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera;
     this.raycaster.setFromCamera(_centerNdc, lockCam);
-    const meshes = this.enemies.filter((e) => !e.dead).flatMap((e) => e.bundle.hitMeshes);
-    const lockHits = this.raycaster.intersectObjects(meshes, false);
+    const liveEnemies = this.enemies.filter((e) => !e.dead && e.aiState !== 'dying');
+    const meshes = liveEnemies.flatMap((e) => e.bundle.hitMeshes);
+    const myTeam = this.teamRoom && this.teamPlayerId ? this.teamRoom.players[this.teamPlayerId]?.team : null;
+    const oppAvatars = Array.from(this.teamPlayerMeshes.values()).filter((a) => a.alive && a.team !== myTeam);
+    const teamMeshes = oppAvatars.flatMap((a) => a.bundle.hitMeshes);
+
+    const lockHits = this.raycaster.intersectObjects([...meshes, ...teamMeshes], false);
     if (lockHits.length > 0) {
       const hitObj = lockHits[0].object;
-      const found = this.enemies.find((e) => e.bundle.hitMeshes.includes(hitObj));
-      this.targetLockedType = found ? found.type : null;
-      this.targetLockName = found ? ENEMY_CONFIG[found.type].nameAr : null;
+      const foundTeam = oppAvatars.find((a) => a.bundle.hitMeshes.includes(hitObj));
+      if (foundTeam) {
+        this.targetLockedType = 'assault';
+        this.targetLockName = `${foundTeam.name} (خصم)`;
+      } else {
+        const found = this.enemies.find((e) => e.bundle.hitMeshes.includes(hitObj));
+        this.targetLockedType = found ? found.type : null;
+        this.targetLockName = found ? ENEMY_CONFIG[found.type].nameAr : null;
+      }
     } else {
       this.targetLockedType = null;
       this.targetLockName = null;
+    }
+
+    // Red camera-view threat illumination when any enemy or opposing player enters the camera FOV
+    lockCam.updateMatrixWorld();
+    this._projScreenMatrix.multiplyMatrices(lockCam.projectionMatrix, lockCam.matrixWorldInverse);
+    this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
+    let maxThreat = 0;
+    const probePos = _vec3C;
+    for (const e of liveEnemies) {
+      e.bundle.group.getWorldPosition(probePos);
+      probePos.y += e.type === 'drone' ? 0 : 1.0;
+      if (this._frustum.containsPoint(probePos)) {
+        const dist = lockCam.position.distanceTo(probePos);
+        const closeness = THREE.MathUtils.clamp(1.2 - dist / 18, 0.32, 1);
+        const boost = e.windupRemaining > 0 ? 1 : closeness;
+        if (boost > maxThreat) maxThreat = boost;
+      }
+    }
+    for (const a of oppAvatars) {
+      a.bundle.group.getWorldPosition(probePos);
+      probePos.y += 1.0;
+      if (this._frustum.containsPoint(probePos)) {
+        const dist = lockCam.position.distanceTo(probePos);
+        const closeness = THREE.MathUtils.clamp(1.2 - dist / 18, 0.45, 1);
+        if (closeness > maxThreat) maxThreat = closeness;
+      }
+    }
+    this.enemyInFov = maxThreat > 0;
+    this.fovThreatLevel = THREE.MathUtils.damp(this.fovThreatLevel, maxThreat, 10, dt);
+    if (this.threatLight) {
+      const pulse = this.enemyInFov ? 0.72 + Math.sin(time * 9.5) * 0.28 : 0;
+      this.threatLight.intensity = this.fovThreatLevel * 3.6 * pulse;
     }
 
     this.hudEmitTimer += dt;
@@ -2467,6 +2791,27 @@ export class LaserWarsEngine {
       pointerLocked: this.pointerLocked,
       targetLockedType: this.targetLockedType,
       targetLockName: this.targetLockName,
+      enemyInFov: this.enemyInFov,
+      fovThreatLevel: Number(this.fovThreatLevel.toFixed(2)),
+      weaponSwitching: this.weaponSwitchPhase !== 'none',
+      teamMatch:
+        this.mode === 'team_pvp' && this.teamRoom && this.teamPlayerId
+          ? {
+              roomCode: this.teamRoom.code,
+              myTeam: this.teamRoom.players[this.teamPlayerId]?.team ?? 'blue',
+              blueScore: this.teamRoom.blueScore,
+              redScore: this.teamRoom.redScore,
+              scoreLimit: this.teamRoom.scoreLimit,
+              respawnSec:
+                this.teamRoom.players[this.teamPlayerId]?.alive === false
+                  ? Math.max(
+                      0,
+                      Math.ceil((this.teamRoom.players[this.teamPlayerId].respawnAt - Date.now()) / 1000),
+                    )
+                  : 0,
+              killFeed: this.teamRoom.killFeed ?? [],
+            }
+          : null,
       mode: this.mode,
       arenaId: this.arenaId,
       stageId: this.stageId,
@@ -2585,18 +2930,27 @@ export class LaserWarsEngine {
     if (this.gyroBaseAlpha === null || this.gyroBaseBeta === null) {
       this.gyroBaseAlpha = e.alpha;
       this.gyroBaseBeta = e.beta;
+      this.gyroBaseGamma = e.gamma ?? 0;
       return;
     }
     let dAlpha = e.alpha - this.gyroBaseAlpha;
     if (dAlpha > 180) dAlpha -= 360;
     if (dAlpha < -180) dAlpha += 360;
     const dBeta = e.beta - this.gyroBaseBeta;
+    const rawGamma = (e.gamma ?? 0) - (this.gyroBaseGamma ?? 0);
+    this.gyroGamma = THREE.MathUtils.clamp(rawGamma, -35, 35);
     this.targetYaw = THREE.MathUtils.degToRad(dAlpha) * 1.05 * this.sensitivity;
     this.targetPitch = THREE.MathUtils.clamp(
       THREE.MathUtils.degToRad(dBeta) * 0.9 * this.sensitivity,
       -0.78,
       0.85,
     );
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (this.phase !== 'playing') return;
+    if (Math.abs(e.deltaY) < 4) return;
+    this.cycleWeapon(e.deltaY > 0 ? 1 : -1);
   };
 
   private onContextLost = (e: Event): void => {
@@ -2610,6 +2964,7 @@ export class LaserWarsEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('deviceorientation', this.onDeviceOrientation);
+    window.addEventListener('wheel', this.onWheel, { passive: true });
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     canvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
@@ -2630,6 +2985,7 @@ export class LaserWarsEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('deviceorientation', this.onDeviceOrientation);
+    window.removeEventListener('wheel', this.onWheel);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);

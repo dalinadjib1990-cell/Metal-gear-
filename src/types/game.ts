@@ -2,7 +2,50 @@ export type WeaponId = 'laser' | 'plasma' | 'electric' | 'sniper';
 
 export type EnemyType = 'scout' | 'assault' | 'drone' | 'boss';
 
-export type GameMode = 'campaign' | 'survival' | 'daily' | 'multiplayer';
+export type GameMode = 'campaign' | 'survival' | 'daily' | 'multiplayer' | 'team_pvp';
+
+export type TeamId = 'blue' | 'red';
+
+export interface TeamPlayerState {
+  id: string;
+  name: string;
+  team: TeamId;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  kills: number;
+  deaths: number;
+  weaponId: WeaponId;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  respawnAt: number;
+  lastSeenMs: number;
+}
+
+export interface TeamKillFeedItem {
+  id: string;
+  killerName: string;
+  killerTeam: TeamId;
+  victimName: string;
+  victimTeam: TeamId;
+  timestamp: number;
+}
+
+export interface TeamRoomState {
+  code: string;
+  arenaId: ArenaId;
+  hostId: string;
+  phase: 'lobby' | 'playing' | 'ended';
+  scoreLimit: number;
+  blueScore: number;
+  redScore: number;
+  winnerTeam: TeamId | null;
+  players: Record<string, TeamPlayerState>;
+  killFeed: TeamKillFeedItem[];
+  updatedAt: number;
+}
 
 export type ArenaId = 'room' | 'garden' | 'yard';
 
@@ -220,6 +263,18 @@ export interface HudSnapshot {
   pointerLocked: boolean;
   targetLockedType: EnemyType | null;
   targetLockName: string | null;
+  enemyInFov: boolean;
+  fovThreatLevel: number; // 0..1 intensity for red camera-edge threat lighting
+  weaponSwitching: boolean;
+  teamMatch?: {
+    roomCode: string;
+    myTeam: TeamId;
+    blueScore: number;
+    redScore: number;
+    scoreLimit: number;
+    respawnSec: number;
+    killFeed: TeamKillFeedItem[];
+  } | null;
   mode: GameMode;
   arenaId: ArenaId;
   stageId: number;

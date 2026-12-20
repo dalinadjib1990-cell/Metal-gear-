@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Camera, CameraOff, ClipboardCheck, Compass, Crosshair, Focus, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
+import { ArrowLeftRight, Camera, CameraOff, ClipboardCheck, Compass, Crosshair, Focus, Pause, RotateCw, Volume2, VolumeX, Wind, Zap } from 'lucide-react';
 import { WEAPON_ORDER, WEAPONS } from '../data/gameData';
 import { MpPlayerInfo } from '../net/multiplayerClient';
 import { HudSnapshot, WeaponId } from '../types/game';
@@ -15,6 +15,7 @@ interface GameHUDProps {
   onReload: () => void;
   onEmp: () => void;
   onSelectWeapon: (wid: WeaponId) => void;
+  onCycleWeapon: () => void;
   onPause: () => void;
   onToggleMute: () => void;
   onToggleCamera: () => void;
@@ -38,6 +39,7 @@ export function GameHUD({
   onReload,
   onEmp,
   onSelectWeapon,
+  onCycleWeapon,
   onPause,
   onToggleMute,
   onToggleCamera,
@@ -90,6 +92,19 @@ export function GameHUD({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 overflow-hidden">
+      {/* Red Camera-View Enemy Threat Edge Illumination (when any enemy enters camera FOV) */}
+      {hud.fovThreatLevel > 0.04 && (
+        <div
+          className="pointer-events-none fixed inset-0 transition-opacity duration-100"
+          style={{
+            opacity: Math.min(0.68, hud.fovThreatLevel * 0.62),
+            background:
+              'radial-gradient(circle at center, transparent 58%, rgba(255,30,60,0.48) 100%)',
+            boxShadow: 'inset 0 0 65px rgba(255,30,60,0.55)',
+          }}
+        />
+      )}
+
       {/* Damage Vignette Flash */}
       {hud.damageFlashSeq > 0 && (
         <div
@@ -172,6 +187,52 @@ export function GameHUD({
               تثبيت الساحة الآن
             </button>
           )}
+        </div>
+      )}
+
+      {/* Team vs Team Live Scoreboard (Firebase PvP) */}
+      {hud.teamMatch && (
+        <div className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+          <div className="hud-panel chamfer-btn px-4 py-1.5 flex items-center gap-4 text-xs sm:text-sm">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#00b4ff]" />
+              <span className="text-sky-200 font-bold">الأزرق</span>
+              <span className="font-mono-num text-base font-bold text-white">{hud.teamMatch.blueScore}</span>
+            </div>
+            <span className="text-[10px] text-slate-400 font-mono-num">/ {hud.teamMatch.scoreLimit}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono-num text-base font-bold text-white">{hud.teamMatch.redScore}</span>
+              <span className="text-rose-200 font-bold">الأحمر</span>
+              <span className="w-2.5 h-2.5 rounded-full bg-[#ff2e54]" />
+            </div>
+          </div>
+          {hud.teamMatch.killFeed.length > 0 && (
+            <div className="hidden sm:flex flex-col items-center gap-0.5 text-[11px]">
+              {hud.teamMatch.killFeed.slice(-2).map((kf) => (
+                <div key={kf.id} className="bg-black/60 border border-white/10 px-2.5 py-0.5 text-slate-200">
+                  <span className={kf.killerTeam === 'blue' ? 'text-sky-300 font-bold' : 'text-rose-300 font-bold'}>
+                    {kf.killerName}
+                  </span>{' '}
+                  ←{' '}
+                  <span className={kf.victimTeam === 'blue' ? 'text-sky-300' : 'text-rose-300'}>
+                    {kf.victimName}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Respawn countdown overlay in Team PvP */}
+      {hud.teamMatch && hud.teamMatch.respawnSec > 0 && (
+        <div className="pointer-events-none fixed inset-0 flex items-center justify-center bg-rose-950/35">
+          <div className="hud-panel-red chamfer-btn px-6 py-4 text-center">
+            <div className="text-lg font-bold text-rose-200">تم إقصاؤك</div>
+            <div className="font-mono-num text-sm text-white mt-1">
+              العودة للمعركة خلال {hud.teamMatch.respawnSec}ث
+            </div>
+          </div>
         </div>
       )}
 
@@ -530,6 +591,22 @@ export function GameHUD({
               <Zap className="w-4 h-4" />
               <span>{hud.empCooldown > 0 ? `${hud.empCooldown}s` : 'EMP'}</span>
             </button>
+
+            {/* Quick Weapon Swap Button */}
+            {unlockedWeapons.length > 1 && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onCycleWeapon();
+                }}
+                className="hud-panel chamfer-btn h-12 px-2.5 flex flex-col items-center justify-center text-[11px] font-bold text-[#00D4FF] hover:border-[#00D4FF] cursor-pointer select-none"
+                title="تبديل السلاح"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                <span>تبديل</span>
+              </button>
+            )}
 
             {/* Reload */}
             <button

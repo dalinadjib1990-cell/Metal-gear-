@@ -17,6 +17,7 @@ import {
   WEAPONS,
 } from './data/gameData';
 import { LaserWarsEngine } from './game/LaserWarsEngine';
+import { FirebaseTeamClient } from './net/firebaseTeamClient';
 import { MpRoomState, MultiplayerClient } from './net/multiplayerClient';
 import {
   AppScreen,
@@ -26,6 +27,8 @@ import {
   HudSnapshot,
   MatchResult,
   SaveData,
+  TeamId,
+  TeamRoomState,
   WeaponId,
 } from './types/game';
 import { addLeaderboardEntry, loadSave, persistSave } from './utils/storage';
@@ -74,6 +77,10 @@ const INITIAL_HUD: HudSnapshot = {
   pointerLocked: false,
   targetLockedType: null,
   targetLockName: null,
+  enemyInFov: false,
+  fovThreatLevel: 0,
+  weaponSwitching: false,
+  teamMatch: null,
   mode: 'campaign',
   arenaId: 'room',
   stageId: 1,
@@ -100,6 +107,11 @@ export default function App() {
   const mpClientRef = useRef<MultiplayerClient | null>(null);
   const mpPlayerIdRef = useRef<string | null>(null);
   const mpPrevPhaseRef = useRef<'lobby' | 'playing' | 'victory' | 'defeat'>('lobby');
+  const teamClientRef = useRef<FirebaseTeamClient | null>(null);
+  const teamPrevPhaseRef = useRef<'lobby' | 'playing' | 'ended'>('lobby');
+  const [teamRoom, setTeamRoom] = useState<TeamRoomState | null>(null);
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [teamBusy, setTeamBusy] = useState(false);
   const [cameraNotice, setCameraNotice] = useState<string | null>(null);
   const [lastMatch, setLastMatch] = useState<{
     mode: GameMode;
@@ -330,6 +342,66 @@ export default function App() {
     });
     mpClientRef.current = mpClient;
 
+    const teamClient = new FirebaseTeamClient({
+      onConnected: () => setTeamError(null),
+      onError: (msg) => {
+        setTeamBusy(false);
+        setTeamError(msg);
+      },
+      onRoomUpdate: (room) => {
+        setTeamBusy(false);
+        setTeamRoom(room);
+        if (!room) {
+          teamPrevPhaseRef.current = 'lobby';
+          return;
+        }
+        const prev = teamPrevPhaseRef.current;
+        teamPrevPhaseRef.current = room.phase;
+
+        if (room.phase === 'playing' && prev !== 'playing') {
+          setShowMultiplayer(false);
+          setMatchResult(null);
+          setLastMatch({ mode: 'team_pvp', arenaId: room.arenaId, stageId: 1 });
+          setScreen('playing');
+          const cur = saveRef.current;
+          engineRef.current?.startMatch({
+            mode: 'team_pvp',
+            arenaId: room.arenaId,
+            stageId: 1,
+            weaponId: cur.selectedWeapon,
+            unlockedWeapons: cur.unlockedWeapons,
+            upgrades: cur.upgrades,
+            sensitivity: cur.settings.sensitivity,
+          });
+        }
+        if (room.phase === 'playing') {
+          engineRef.current?.syncTeamRoom(room, teamClient.playerId);
+          const me = room.players[teamClient.playerId];
+          if (me && !me.alive && me.respawnAt > 0 && Date.now() >= me.respawnAt) {
+            void teamClient.respawnSelf();
+          }
+        } else if (room.phase === 'ended' && prev === 'playing') {
+          const me = room.players[teamClient.playerId];
+          const won = Boolean(me && room.winnerTeam && me.team === room.winnerTeam);
+          handleMatchEnd({
+            victory: won,
+            mode: 'team_pvp',
+            arenaId: room.arenaId,
+            stageId: 1,
+            score: (me?.kills ?? 0) * 100,
+            waveReached: 1,
+            kills: me?.kills ?? 0,
+            bossKills: 0,
+            shotsFired: 0,
+            shotsHit: 0,
+            crits: 0,
+            maxCombo: 1,
+          });
+        }
+      },
+    });
+    teamClientRef.current = teamClient;
+
     const engine = new LaserWarsEngine(mount, videoRef.current, {
       onHudUpdate: (snapshot) => setHud(snapshot),
       onMatchEnd: (summary) => handleMatchEnd(summary),
@@ -341,11 +413,15 @@ export default function App() {
       onMpHit: (enemyId, damage, isCrit) => mpClientRef.current?.sendHitEnemy(enemyId, damage, isCrit),
       onMpEmp: () => mpClientRef.current?.sendEmpBlast(),
       onMpHurt: (hp) => mpClientRef.current?.sendPlayerHurt(hp),
+      onTeamPose: (x, z, yaw, weaponId) => teamClientRef.current?.pushPose(x, z, yaw, weaponId),
+      onTeamHit: (victimId, damage) => void teamClientRef.current?.reportHit(victimId, damage),
     });
     engine.applyArena(saveRef.current.settings.preferredArena);
     engineRef.current = engine;
 
     return () => {
+      teamClient.dispose();
+      teamClientRef.current = null;
       mpClient.dispose();
       mpClientRef.current = null;
       engine.dispose();
@@ -387,6 +463,19 @@ export default function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+
+  // Reliable auto-respawn timer for Firebase Team vs Team matches
+  useEffect(() => {
+    const client = teamClientRef.current;
+    if (!teamRoom || teamRoom.phase !== 'playing' || !client) return;
+    const me = teamRoom.players[client.playerId];
+    if (!me || me.alive || me.respawnAt <= 0) return;
+    const delay = Math.max(50, me.respawnAt - Date.now());
+    const timer = window.setTimeout(() => {
+      void teamClientRef.current?.respawnSelf();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [teamRoom]);
 
   const startGame = (mode: GameMode, arenaId: ArenaId, stageId: number) => {
     soundEngine.playClick();
@@ -598,6 +687,7 @@ export default function App() {
           onReload={() => engineRef.current?.triggerReload()}
           onEmp={() => engineRef.current?.triggerEmp()}
           onSelectWeapon={(wid) => engineRef.current?.equipWeapon(wid)}
+          onCycleWeapon={() => engineRef.current?.cycleWeapon(1)}
           onPause={() => {
             engineRef.current?.pause();
             setScreen('paused');
@@ -677,13 +767,17 @@ export default function App() {
         />
       )}
 
-      {/* Real WebSocket Multiplayer Lobby Modal */}
+      {/* Real Multiplayer Modal (Firebase Team vs Team + WebSocket Co-op) */}
       {showMultiplayer && (
         <MultiplayerModal
           status={mpStatus}
           room={mpRoom}
           playerId={mpPlayerId}
           error={mpError}
+          teamRoom={teamRoom}
+          teamPlayerId={teamClientRef.current?.playerId ?? null}
+          teamError={teamError}
+          teamBusy={teamBusy}
           defaultArena={save.settings.preferredArena}
           onClose={() => setShowMultiplayer(false)}
           onCreateRoom={(name, arenaId) =>
@@ -695,6 +789,20 @@ export default function App() {
           onLeaveRoom={() => mpClientRef.current?.leaveRoom()}
           onSetArena={(arenaId) => mpClientRef.current?.setArena(arenaId)}
           onStartMatch={() => mpClientRef.current?.startMatch()}
+          onCreateTeamRoom={(name, arenaId, team: TeamId) => {
+            setTeamError(null);
+            setTeamBusy(true);
+            void teamClientRef.current?.createRoom(name, arenaId, saveRef.current.selectedWeapon, team);
+          }}
+          onJoinTeamRoom={(code, name) => {
+            setTeamError(null);
+            setTeamBusy(true);
+            void teamClientRef.current?.joinRoom(code, name, saveRef.current.selectedWeapon);
+          }}
+          onLeaveTeamRoom={() => void teamClientRef.current?.leaveRoom()}
+          onSwitchTeam={(team: TeamId) => void teamClientRef.current?.switchTeam(team)}
+          onSetTeamArena={(arenaId) => void teamClientRef.current?.setArena(arenaId)}
+          onStartTeamMatch={() => void teamClientRef.current?.startMatch()}
         />
       )}
       {/* Unity AR Foundation / ARCore Verification & Migration Report Modal */}
