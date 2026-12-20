@@ -1,6 +1,7 @@
 import { Camera, CameraOff, Crosshair, Layers, Shield, ShoppingBag, Users, Volume2, VolumeX, Zap } from 'lucide-react';
 import { getLevelFromXp, WEAPONS } from '../data/gameData';
 import { SaveData } from '../types/game';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleOverlayProps {
   save: SaveData;
@@ -37,10 +38,29 @@ export function TitleOverlay({
   const selectedWeapon = WEAPONS[save.selectedWeapon];
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8">
-      {/* Top Bar: Player Stats + Audio/Camera Controls */}
+    <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8 overflow-hidden">
+      {/* Full-bleed App Cover Artwork (shown only when real AR camera is off) */}
+      {!cameraActive && (
+        <div className="pointer-events-none fixed inset-0 -z-10">
+          <img
+            src="/assets/aistudio/file_00000000d0ec81f48876f3447397a3ed_d659e745.png"
+            alt="warrior dezerr"
+            className="w-full h-full object-cover object-[50%_28%]"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#050912]/95 via-[#050912]/35 to-[#050912]/55" />
+          <div className="absolute inset-0 bg-gradient-to-l from-[#050912]/65 via-transparent to-transparent" />
+        </div>
+      )}
+
+      {/* Top Bar: Player Stats + Audio/Camera/Install Controls */}
       <div className="flex items-start justify-between gap-4">
-        <div className="pointer-events-auto hud-panel chamfer-btn px-4 py-2.5 flex items-center gap-4">
+        <div className="pointer-events-auto hud-panel chamfer-btn px-3 sm:px-4 py-2 flex items-center gap-3 sm:gap-4">
+          <img
+            src="/pwa-192x192.png"
+            alt="warrior dezerr icon"
+            className="w-10 h-10 rounded-lg border border-[#00D4FF]/60 object-cover shrink-0 shadow-[0_0_12px_rgba(0,212,255,0.28)]"
+          />
+          <div className="w-px h-7 bg-white/10" />
           <div>
             <div className="text-[11px] text-slate-400">المستوى</div>
             <div className="font-mono-num text-lg font-bold text-[#00D4FF] leading-tight">
@@ -63,7 +83,9 @@ export function TitleOverlay({
           </div>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
+          <PWAInstallButton />
+
           <button
             type="button"
             onClick={onToggleCamera}
@@ -100,35 +122,35 @@ export function TitleOverlay({
         <div className="max-w-xl">
           {/* Bespoke inline SVG Title Lockup */}
           <svg
-            viewBox="0 0 480 86"
-            className="w-72 sm:w-[420px] h-auto mx-auto sm:mr-0 sm:ml-auto drop-shadow-[0_4px_24px_rgba(0,212,255,0.35)]"
+            viewBox="0 0 560 88"
+            className="w-80 sm:w-[490px] h-auto mx-auto sm:mr-0 sm:ml-auto drop-shadow-[0_4px_24px_rgba(0,212,255,0.4)]"
             role="img"
-            aria-label="LASER WARS AR"
+            aria-label="WARRIOR DEZERR AR"
           >
             <defs>
-              <linearGradient id="lwGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <linearGradient id="wdGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#00D4FF" />
                 <stop offset="68%" stopColor="#FFFFFF" />
                 <stop offset="100%" stopColor="#FF2E54" />
               </linearGradient>
             </defs>
-            <polygon points="8,14 22,6 472,6 472,10 24,10 12,18" fill="#00D4FF" opacity="0.85" />
+            <polygon points="8,14 22,6 552,6 552,10 24,10 12,18" fill="#00D4FF" opacity="0.9" />
             <text
-              x="240"
+              x="248"
               y="56"
               textAnchor="middle"
-              fill="url(#lwGrad)"
+              fill="url(#wdGrad)"
               fontFamily="Chakra Petch, sans-serif"
               fontWeight="700"
-              fontSize="49"
-              letterSpacing="3"
+              fontSize="47"
+              letterSpacing="2.5"
             >
-              LASER WARS
+              WARRIOR DEZERR
             </text>
-            <rect x="392" y="20" width="62" height="24" rx="2" fill="#FF2E54" />
+            <rect x="478" y="21" width="60" height="24" rx="2" fill="#FF2E54" />
             <text
-              x="423"
-              y="37"
+              x="508"
+              y="38"
               textAnchor="middle"
               fill="#FFFFFF"
               fontFamily="Chakra Petch, sans-serif"
@@ -138,7 +160,7 @@ export function TitleOverlay({
             >
               AR
             </text>
-            <line x1="20" y1="72" x2="460" y2="72" stroke="#FF2E54" strokeWidth="2" opacity="0.7" />
+            <line x1="20" y1="72" x2="540" y2="72" stroke="#FF2E54" strokeWidth="2" opacity="0.8" />
           </svg>
           <p className="text-sm sm:text-base text-slate-200 mt-1">
             واقع معزز حقيقي بالكاميرا الخلفية — وجّه هاتفك نحو غرفتك وأطلق النار على الروبوتات داخل المشهد الفعلي
