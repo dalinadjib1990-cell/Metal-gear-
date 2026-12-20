@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "boss",
+  "title": "Boss Cannon",
+  "description": "A broad boss-class energy cannon with a reinforced body and an imposing heavy-weapon silhouette.",
+  "model": "models/glb/boss.glb",
+  "format": "GLB 2.0",
+  "vertices": 7437,
+  "triangles": 7996,
+  "normal_attribute": false,
+  "dimensions_m": [
+    1.2,
+    0.754631,
+    0.68849
+  ],
+  "longest_dimension_m": 1.2,
+  "mesh_count": 1,
+  "material_count": 1,
+  "embedded_texture_count": 2,
+  "texture_resolution": [
+    2048,
+    2048
+  ],
+  "texture_slots": [
+    "baseColor",
+    "metallicRoughness"
+  ],
+  "texture_container": "KTX2 / Basis Universal",
+  "required_extensions": [
+    "KHR_texture_basisu"
+  ],
+  "model_bytes": 1195612,
+  "model_sha256": "b5ed8949bf762ccf870b4474886426ada16324ced29083357604f60ce74923a6",
+  "static": true,
+  "rigged": false,
+  "animated": false
+}

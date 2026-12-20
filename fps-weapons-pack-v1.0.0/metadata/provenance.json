@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-07-28T09:36:15+00:00",
+  "note": "Private source filenames and hashes are retained for rebuild traceability.",
+  "sources": [
+    {
+      "asset_id": "boss",
+      "private_source": "boss.glb",
+      "source_sha256": "b5ed8949bf762ccf870b4474886426ada16324ced29083357604f60ce74923a6"
+    },
+    {
+      "asset_id": "ion",
+      "private_source": "ion.glb",
+      "source_sha256": "975ee9dda3f78ad12dff9d8083a0cd9eb04c70ca2394e23ff443d5e1908ce441"
+    },
+    {
+      "asset_id": "laser",
+      "private_source": "laser.glb",
+      "source_sha256": "7ff08e21a0af7c59b1b9c917d281a28bb88a57727336dd1a92fd014e8398d5d5"
+    },
+    {
+      "asset_id": "plasma",
+      "private_source": "plasma.glb",
+      "source_sha256": "6110291c6f89433f58d693e14054a34a38a628df85b7b48fa349e2778264b9fa"
+    },
+    {
+      "asset_id": "rocket",
+      "private_source": "rocket.glb",
+      "source_sha256": "53783f6cc19416b9ea87d99f7fa35eed4808caaec0e3e20d7d54463c9aef1844"
+    },
+    {
+      "asset_id": "shotgun",
+      "private_source": "shotgun.glb",
+      "source_sha256": "37cf5cb4f2f70b500ad77f60aa48fdd329f99943e3a43f68ea1d39dba44a1168"
+    },
+    {
+      "asset_id": "tesla",
+      "private_source": "tesla.glb",
+      "source_sha256": "5faaad564a7a4c51a4506bbc2e1483bfadf7c05ac899cd30d0c1834dbdd13a47"
+    }
+  ]
+}

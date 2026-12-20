@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "shotgun",
+  "title": "Combat Shotgun",
+  "description": "A compact close-quarters weapon with a readable stock, grip and reinforced receiver.",
+  "model": "models/glb/shotgun.glb",
+  "format": "GLB 2.0",
+  "vertices": 7027,
+  "triangles": 8000,
+  "normal_attribute": false,
+  "dimensions_m": [
+    1.2,
+    0.51723,
+    0.205875
+  ],
+  "longest_dimension_m": 1.2,
+  "mesh_count": 1,
+  "material_count": 1,
+  "embedded_texture_count": 2,
+  "texture_resolution": [
+    2048,
+    2048
+  ],
+  "texture_slots": [
+    "baseColor",
+    "metallicRoughness"
+  ],
+  "texture_container": "KTX2 / Basis Universal",
+  "required_extensions": [
+    "KHR_texture_basisu"
+  ],
+  "model_bytes": 1049488,
+  "model_sha256": "37cf5cb4f2f70b500ad77f60aa48fdd329f99943e3a43f68ea1d39dba44a1168",
+  "static": true,
+  "rigged": false,
+  "animated": false
+}

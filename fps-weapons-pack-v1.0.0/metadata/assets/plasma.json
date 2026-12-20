@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "plasma",
+  "title": "Plasma Cannon",
+  "description": "A substantial plasma weapon with layered housings and a powerful high-energy profile.",
+  "model": "models/glb/plasma.glb",
+  "format": "GLB 2.0",
+  "vertices": 7102,
+  "triangles": 8000,
+  "normal_attribute": false,
+  "dimensions_m": [
+    1.2,
+    0.669153,
+    0.497948
+  ],
+  "longest_dimension_m": 1.2,
+  "mesh_count": 1,
+  "material_count": 1,
+  "embedded_texture_count": 2,
+  "texture_resolution": [
+    2048,
+    2048
+  ],
+  "texture_slots": [
+    "baseColor",
+    "metallicRoughness"
+  ],
+  "texture_container": "KTX2 / Basis Universal",
+  "required_extensions": [
+    "KHR_texture_basisu"
+  ],
+  "model_bytes": 1326180,
+  "model_sha256": "6110291c6f89433f58d693e14054a34a38a628df85b7b48fa349e2778264b9fa",
+  "static": true,
+  "rigged": false,
+  "animated": false
+}

@@ -1,0 +1,293 @@
+{
+  "schema_version": 1,
+  "pipeline_version": "1.0.0",
+  "generated_at": "2026-07-28T09:36:15+00:00",
+  "pack": {
+    "id": "fps-weapons-pack",
+    "title": "FPS Weapons Pack",
+    "subtitle": "7 free textured sci-fi weapons",
+    "marketing_title": "FPS Weapons Pack",
+    "marketing_subtitle": "7 free game-ready shooter weapons",
+    "version": "1.0.0",
+    "description": "Seven coordinated sci-fi weapons for first-person shooters, supplied as compact self-contained GLB models with UVs and embedded 2K KTX2 base-color and metallic-roughness textures.",
+    "license": "CC-BY-4.0",
+    "attribution": "FPS Weapons Pack by Sotudios.",
+    "hero": "Hero.png",
+    "promo": "Promo.png",
+    "download_name": "fps-weapons-pack-v1.0.0.zip",
+    "public_path": "/HostRoot/Assets/FPS-WeaponsPack/",
+    "asset_label": "weapons",
+    "card_eyebrow": "Free textured FPS weapon pack",
+    "card_facts": [
+      "7 sci-fi weapons",
+      "Self-contained GLB",
+      "2K KTX2 textures",
+      "CC-BY-4.0"
+    ]
+  },
+  "asset_count": 7,
+  "triangle_count": 55994,
+  "vertex_count": 49233,
+  "embedded_texture_count": 14,
+  "assets": [
+    {
+      "schema_version": 1,
+      "id": "boss",
+      "title": "Boss Cannon",
+      "description": "A broad boss-class energy cannon with a reinforced body and an imposing heavy-weapon silhouette.",
+      "model": "models/glb/boss.glb",
+      "format": "GLB 2.0",
+      "vertices": 7437,
+      "triangles": 7996,
+      "normal_attribute": false,
+      "dimensions_m": [
+        1.2,
+        0.754631,
+        0.68849
+      ],
+      "longest_dimension_m": 1.2,
+      "mesh_count": 1,
+      "material_count": 1,
+      "embedded_texture_count": 2,
+      "texture_resolution": [
+        2048,
+        2048
+      ],
+      "texture_slots": [
+        "baseColor",
+        "metallicRoughness"
+      ],
+      "texture_container": "KTX2 / Basis Universal",
+      "required_extensions": [
+        "KHR_texture_basisu"
+      ],
+      "model_bytes": 1195612,
+      "model_sha256": "b5ed8949bf762ccf870b4474886426ada16324ced29083357604f60ce74923a6",
+      "static": true,
+      "rigged": false,
+      "animated": false
+    },
+    {
+      "schema_version": 1,
+      "id": "ion",
+      "title": "Ion Cannon",
+      "description": "A compact ion weapon with a cylindrical chamber and a balanced mid-range shooter profile.",
+      "model": "models/glb/ion.glb",
+      "format": "GLB 2.0",
+      "vertices": 6989,
+      "triangles": 8000,
+      "normal_attribute": false,
+      "dimensions_m": [
+        1.2,
+        0.667697,
+        0.314136
+      ],
+      "longest_dimension_m": 1.2,
+      "mesh_count": 1,
+      "material_count": 1,
+      "embedded_texture_count": 2,
+      "texture_resolution": [
+        2048,
+        2048
+      ],
+      "texture_slots": [
+        "baseColor",
+        "metallicRoughness"
+      ],
+      "texture_container": "KTX2 / Basis Universal",
+      "required_extensions": [
+        "KHR_texture_basisu"
+      ],
+      "model_bytes": 1128572,
+      "model_sha256": "975ee9dda3f78ad12dff9d8083a0cd9eb04c70ca2394e23ff443d5e1908ce441",
+      "static": true,
+      "rigged": false,
+      "animated": false
+    },
+    {
+      "schema_version": 1,
+      "id": "laser",
+      "title": "Laser Rifle",
+      "description": "A streamlined precision rifle with a narrow barrel and a clean long-range silhouette.",
+      "model": "models/glb/laser.glb",
+      "format": "GLB 2.0",
+      "vertices": 6846,
+      "triangles": 8000,
+      "normal_attribute": false,
+      "dimensions_m": [
+        1.2,
+        0.459481,
+        0.13907
+      ],
+      "longest_dimension_m": 1.2,
+      "mesh_count": 1,
+      "material_count": 1,
+      "embedded_texture_count": 2,
+      "texture_resolution": [
+        2048,
+        2048
+      ],
+      "texture_slots": [
+        "baseColor",
+        "metallicRoughness"
+      ],
+      "texture_container": "KTX2 / Basis Universal",
+      "required_extensions": [
+        "KHR_texture_basisu"
+      ],
+      "model_bytes": 1169052,
+      "model_sha256": "7ff08e21a0af7c59b1b9c917d281a28bb88a57727336dd1a92fd014e8398d5d5",
+      "static": true,
+      "rigged": false,
+      "animated": false
+    },
+    {
+      "schema_version": 1,
+      "id": "plasma",
+      "title": "Plasma Cannon",
+      "description": "A substantial plasma weapon with layered housings and a powerful high-energy profile.",
+      "model": "models/glb/plasma.glb",
+      "format": "GLB 2.0",
+      "vertices": 7102,
+      "triangles": 8000,
+      "normal_attribute": false,
+      "dimensions_m": [
+        1.2,
+        0.669153,
+        0.497948
+      ],
+      "longest_dimension_m": 1.2,
+      "mesh_count": 1,
+      "material_count": 1,
+      "embedded_texture_count": 2,
+      "texture_resolution": [
+        2048,
+        2048
+      ],
+      "texture_slots": [
+        "baseColor",
+        "metallicRoughness"
+      ],
+      "texture_container": "KTX2 / Basis Universal",
+      "required_extensions": [
+        "KHR_texture_basisu"
+      ],
+      "model_bytes": 1326180,
+      "model_sha256": "6110291c6f89433f58d693e14054a34a38a628df85b7b48fa349e2778264b9fa",
+      "static": true,
+      "rigged": false,
+      "animated": false
+    },
+    {
+      "schema_version": 1,
+      "id": "rocket",
+      "title": "Rocket Launcher",
+      "description": "A rugged launcher with a wide forward assembly suited to explosives and heavy projectiles.",
+      "model": "models/glb/rocket.glb",
+      "format": "GLB 2.0",
+      "vertices": 6870,
+      "triangles": 7998,
+      "normal_attribute": false,
+      "dimensions_m": [
+        1.2,
+        0.628553,
+        0.350711
+      ],
+      "longest_dimension_m": 1.2,
+      "mesh_count": 1,
+      "material_count": 1,
+      "embedded_texture_count": 2,
+      "texture_resolution": [
+        2048,
+        2048
+      ],
+      "texture_slots": [
+        "baseColor",
+        "metallicRoughness"
+      ],
+      "texture_container": "KTX2 / Basis Universal",
+      "required_extensions": [
+        "KHR_texture_basisu"
+      ],
+      "model_bytes": 1320428,
+      "model_sha256": "53783f6cc19416b9ea87d99f7fa35eed4808caaec0e3e20d7d54463c9aef1844",
+      "static": true,
+      "rigged": false,
+      "animated": false
+    },
+    {
+      "schema_version": 1,
+      "id": "shotgun",
+      "title": "Combat Shotgun",
+      "description": "A compact close-quarters weapon with a readable stock, grip and reinforced receiver.",
+      "model": "models/glb/shotgun.glb",
+      "format": "GLB 2.0",
+      "vertices": 7027,
+      "triangles": 8000,
+      "normal_attribute": false,
+      "dimensions_m": [
+        1.2,
+        0.51723,
+        0.205875
+      ],
+      "longest_dimension_m": 1.2,
+      "mesh_count": 1,
+      "material_count": 1,
+      "embedded_texture_count": 2,
+      "texture_resolution": [
+        2048,
+        2048
+      ],
+      "texture_slots": [
+        "baseColor",
+        "metallicRoughness"
+      ],
+      "texture_container": "KTX2 / Basis Universal",
+      "required_extensions": [
+        "KHR_texture_basisu"
+      ],
+      "model_bytes": 1049488,
+      "model_sha256": "37cf5cb4f2f70b500ad77f60aa48fdd329f99943e3a43f68ea1d39dba44a1168",
+      "static": true,
+      "rigged": false,
+      "animated": false
+    },
+    {
+      "schema_version": 1,
+      "id": "tesla",
+      "title": "Tesla Projector",
+      "description": "A coil-inspired energy weapon with a technical silhouette for electrical or arc-based attacks.",
+      "model": "models/glb/tesla.glb",
+      "format": "GLB 2.0",
+      "vertices": 6962,
+      "triangles": 8000,
+      "normal_attribute": false,
+      "dimensions_m": [
+        1.2,
+        0.568816,
+        0.244743
+      ],
+      "longest_dimension_m": 1.2,
+      "mesh_count": 1,
+      "material_count": 1,
+      "embedded_texture_count": 2,
+      "texture_resolution": [
+        2048,
+        2048
+      ],
+      "texture_slots": [
+        "baseColor",
+        "metallicRoughness"
+      ],
+      "texture_container": "KTX2 / Basis Universal",
+      "required_extensions": [
+        "KHR_texture_basisu"
+      ],
+      "model_bytes": 1245132,
+      "model_sha256": "5faaad564a7a4c51a4506bbc2e1483bfadf7c05ac899cd30d0c1834dbdd13a47",
+      "static": true,
+      "rigged": false,
+      "animated": false
+    }
+  ]
+}

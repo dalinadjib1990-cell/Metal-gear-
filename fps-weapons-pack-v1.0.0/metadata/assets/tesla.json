@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "tesla",
+  "title": "Tesla Projector",
+  "description": "A coil-inspired energy weapon with a technical silhouette for electrical or arc-based attacks.",
+  "model": "models/glb/tesla.glb",
+  "format": "GLB 2.0",
+  "vertices": 6962,
+  "triangles": 8000,
+  "normal_attribute": false,
+  "dimensions_m": [
+    1.2,
+    0.568816,
+    0.244743
+  ],
+  "longest_dimension_m": 1.2,
+  "mesh_count": 1,
+  "material_count": 1,
+  "embedded_texture_count": 2,
+  "texture_resolution": [
+    2048,
+    2048
+  ],
+  "texture_slots": [
+    "baseColor",
+    "metallicRoughness"
+  ],
+  "texture_container": "KTX2 / Basis Universal",
+  "required_extensions": [
+    "KHR_texture_basisu"
+  ],
+  "model_bytes": 1245132,
+  "model_sha256": "5faaad564a7a4c51a4506bbc2e1483bfadf7c05ac899cd30d0c1834dbdd13a47",
+  "static": true,
+  "rigged": false,
+  "animated": false
+}

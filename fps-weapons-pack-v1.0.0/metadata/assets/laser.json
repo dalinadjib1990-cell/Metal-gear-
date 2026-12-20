@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "laser",
+  "title": "Laser Rifle",
+  "description": "A streamlined precision rifle with a narrow barrel and a clean long-range silhouette.",
+  "model": "models/glb/laser.glb",
+  "format": "GLB 2.0",
+  "vertices": 6846,
+  "triangles": 8000,
+  "normal_attribute": false,
+  "dimensions_m": [
+    1.2,
+    0.459481,
+    0.13907
+  ],
+  "longest_dimension_m": 1.2,
+  "mesh_count": 1,
+  "material_count": 1,
+  "embedded_texture_count": 2,
+  "texture_resolution": [
+    2048,
+    2048
+  ],
+  "texture_slots": [
+    "baseColor",
+    "metallicRoughness"
+  ],
+  "texture_container": "KTX2 / Basis Universal",
+  "required_extensions": [
+    "KHR_texture_basisu"
+  ],
+  "model_bytes": 1169052,
+  "model_sha256": "7ff08e21a0af7c59b1b9c917d281a28bb88a57727336dd1a92fd014e8398d5d5",
+  "static": true,
+  "rigged": false,
+  "animated": false
+}
