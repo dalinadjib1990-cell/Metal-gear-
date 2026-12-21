@@ -10,7 +10,8 @@ import {
   WEAPONS,
 } from '../data/gameData';
 import { computeRealisticStats, getRealisticWeapon } from '../data/realisticWeapons';
-import { soundEngine } from '../audio/soundEngine';
+import { soundEngine, type GunKind } from '../audio/soundEngine';
+import { HandsRig, type HandsStyle } from './handsRig';
 import { TacticalCallout, tacticalVoice } from '../audio/tacticalVoice';
 import { DEFAULT_PROXIMITY_RANGE_M, getTacticalAbilitiesForLevel } from '../data/tacticalProgression';
 import {
@@ -190,6 +191,41 @@ const _vec3B = new THREE.Vector3();
 const _vec3C = new THREE.Vector3();
 const _quatA = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
+
+const IS_TOUCH_DEVICE =
+  typeof window !== 'undefined' &&
+  (('ontouchstart' in window) || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+
+function handsStyleFor(category: string): HandsStyle {
+  switch (category) {
+    case 'pistol':
+    case 'revolver':
+    case 'smg':
+    case 'bullpup':
+    case 'shotgun':
+    case 'sniper':
+      return category;
+    default:
+      return 'rifle';
+  }
+}
+
+function gunKindFor(category: string): GunKind {
+  switch (category) {
+    case 'pistol':
+      return 'pistol';
+    case 'revolver':
+      return 'revolver';
+    case 'smg':
+      return 'smg';
+    case 'shotgun':
+      return 'shotgun';
+    case 'sniper':
+      return 'sniper';
+    default:
+      return 'rifle';
+  }
+}
 const _centerNdc = new THREE.Vector2(0, 0);
 
 export class LaserWarsEngine {
@@ -230,6 +266,12 @@ export class LaserWarsEngine {
   private rings: ShockRing[] = [];
   private enemyBolts: EnemyBolt[] = [];
   private particleGeo = new THREE.OctahedronGeometry(0.11, 0);
+  private shellGeo = new THREE.CylinderGeometry(0.007, 0.007, 0.028, 6);
+  private magDropGeo = new THREE.BoxGeometry(0.03, 0.09, 0.05);
+  // unit cylinder shared by every tracer (scaled per shot) - avoids allocating geometry on each trigger pull
+  private unitBoltGeo = new THREE.CylinderGeometry(0.45, 1, 1, 6);
+  private hands: HandsRig;
+  private reloadTotal = 1.4;
   private boltGeo = new THREE.SphereGeometry(0.2, 8, 8);
   private boltMat = new THREE.MeshBasicMaterial({ color: 0xff2e54 });
 
@@ -451,16 +493,19 @@ export class LaserWarsEngine {
     })();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      // MSAA is very expensive on phones; the lower pixel ratio below already keeps edges clean enough
+      antialias: !this.isSoftwareGl && !IS_TOUCH_DEVICE,
       alpha: true,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, IS_TOUCH_DEVICE ? 1.5 : 2),
+    );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = IS_TOUCH_DEVICE ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight,
@@ -490,6 +535,8 @@ export class LaserWarsEngine {
     this.weaponPivot = new THREE.Group();
     this.weaponPivot.position.set(0.32, -0.26, -0.44);
     this.camera.add(this.weaponPivot);
+    this.hands = new HandsRig();
+    this.weaponPivot.add(this.hands.group);
     // Subtle crimson alert reflection light on gun metal when an enemy enters camera FOV
     this.threatLight = new THREE.PointLight(0xff1e3c, 0, 2.8);
     this.threatLight.position.set(-0.22, 0.25, -0.35);
@@ -503,8 +550,9 @@ export class LaserWarsEngine {
     this.keyLight = new THREE.DirectionalLight(0xeef6ff, 2.1);
     this.keyLight.position.set(14, 26, 12);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.width = 1024;
-    this.keyLight.shadow.mapSize.height = 1024;
+    const shadowRes = IS_TOUCH_DEVICE ? 512 : 1024;
+    this.keyLight.shadow.mapSize.width = shadowRes;
+    this.keyLight.shadow.mapSize.height = shadowRes;
     this.keyLight.shadow.camera.near = 2;
     this.keyLight.shadow.camera.far = 70;
     const d = 26;
@@ -1696,6 +1744,12 @@ export class LaserWarsEngine {
       this.ensureRealisticWeaponLoaded(this.realisticWeaponId);
       this.currentWeaponView = this.realisticWeaponViews.get(this.realisticWeaponId) ?? null;
     }
+    if (showSciFi) {
+      this.hands.disable();
+    } else {
+      const hc = getRealisticWeapon(this.realisticWeaponId);
+      this.hands.configure(handsStyleFor(hc.category), hc.fpsLength);
+    }
   }
 
   public equipWeapon(wid: WeaponId): void {
@@ -1706,6 +1760,7 @@ export class LaserWarsEngine {
     this.pendingWeaponId = wid;
     this.pendingRealisticId = null;
     this.weaponSwitchPhase = 'drop';
+    soundEngine.playDraw();
     this.weaponSwitchTimer = 0.14;
     this.isReloading = false;
     this.reloadTimer = 0;
@@ -1724,6 +1779,7 @@ export class LaserWarsEngine {
     this.pendingRealisticId = weaponId;
     this.pendingWeaponId = null;
     this.weaponSwitchPhase = 'drop';
+    soundEngine.playDraw();
     this.weaponSwitchTimer = 0.14;
     this.isReloading = false;
     this.reloadTimer = 0;
@@ -1760,7 +1816,11 @@ export class LaserWarsEngine {
     if (this.ammo >= stats.magSize) return;
     this.isReloading = true;
     this.reloadTimer = stats.reloadTime;
-    soundEngine.playReload();
+    this.reloadTotal = Math.max(0.5, stats.reloadTime);
+    soundEngine.playReloadKind(
+      this.activeLoadout === 'realistic' ? gunKindFor(getRealisticWeapon(this.realisticWeaponId).category) : 'generic',
+      this.reloadTotal,
+    );
     this.emitHud();
   }
 
@@ -1987,7 +2047,17 @@ export class LaserWarsEngine {
           : this.weaponId === 'plasma' || this.weaponId === 'shotgun'
             ? 'plasma'
             : 'boss';
-    soundEngine.playWeaponFire(soundWeaponId);
+    if (isRealistic) {
+      const cat = rCfg!.category;
+      soundEngine.playGunshot(gunKindFor(cat));
+      if (cat === 'pistol' || cat === 'smg' || cat === 'assault' || cat === 'bullpup') this.spawnCasing();
+      if (cat === 'shotgun' || cat === 'sniper') {
+        this.hands.triggerCycle();
+        soundEngine.playRack(cat === 'shotgun' ? 0.3 : 0.42, cat === 'shotgun' ? 'pump' : 'bolt');
+      }
+    } else {
+      soundEngine.playWeaponFire(soundWeaponId);
+    }
 
     const muzzleWorld = _vec3A;
     if (this.currentWeaponView) {
@@ -2286,9 +2356,9 @@ export class LaserWarsEngine {
     duration: number,
   ): void {
     const segLen = Math.min(3.8, start.distanceTo(end));
-    const geo = new THREE.CylinderGeometry(radius * 0.45, radius, segLen, 6);
     const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.98 });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(this.unitBoltGeo, mat);
+    mesh.scale.set(radius, segLen, radius);
     const dir = end.clone().sub(start).normalize();
     _quatA.setFromUnitVectors(_up, dir);
     mesh.quaternion.copy(_quatA);
@@ -2315,6 +2385,55 @@ export class LaserWarsEngine {
     const line = new THREE.Line(geo, mat);
     this.scene.add(line);
     this.arcs.push({ line, life: 0.16, maxLife: 0.16 });
+  }
+
+  /** Short-lived physical debris (brass, magazines) that flies, spins and falls. */
+  private spawnDebris(
+    geo: THREE.BufferGeometry,
+    colorHex: number,
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    life: number,
+    scale = 1,
+  ): void {
+    const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    mesh.scale.setScalar(scale);
+    mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    this.scene.add(mesh);
+    this.particles.push({ mesh, vel, life, maxLife: life, scale });
+  }
+
+  /** Ejected brass flying out to the right of the weapon. */
+  private spawnCasing(): void {
+    if (!this.currentWeaponView) return;
+    const pos = _vec3B.set(0.03, 0.025, 0.0);
+    this.currentWeaponView.group.localToWorld(pos);
+    const right = _vec3C.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const vel = new THREE.Vector3()
+      .copy(right)
+      .multiplyScalar(1.5 + Math.random() * 0.9)
+      .add(new THREE.Vector3(0, 1.8 + Math.random() * 0.8, 0))
+      .addScaledVector(_vec3A.set(0, 0, 1).applyQuaternion(this.camera.quaternion), 0.4);
+    this.spawnDebris(this.shellGeo, 0xd9a441, pos, vel, 0.9);
+  }
+
+  private spawnRevolverCasings(): void {
+    if (!this.currentWeaponView) return;
+    const base = this.currentWeaponView.group.localToWorld(_vec3B.set(0, -0.02, 0)).clone();
+    for (let i = 0; i < 5; i++) {
+      const vel = new THREE.Vector3((Math.random() - 0.5) * 0.8, -0.6 - Math.random() * 0.8, (Math.random() - 0.5) * 0.8);
+      this.spawnDebris(this.shellGeo, 0xd9a441, base, vel, 0.9);
+    }
+  }
+
+  /** The old magazine falls out of the weapon when it is released during a reload. */
+  private spawnDroppedMag(): void {
+    const local = this.hands.leftHandLocal(_vec3B);
+    this.weaponPivot.localToWorld(local);
+    const vel = new THREE.Vector3(-0.3, -0.8, 0.3).applyQuaternion(this.camera.quaternion);
+    this.spawnDebris(this.magDropGeo, 0x1c1f22, local.clone(), vel, 0.8);
   }
 
   private spawnBurst(origin: THREE.Vector3, colorHex: number, count: number): void {
@@ -2425,7 +2544,6 @@ export class LaserWarsEngine {
     this.enemies = [];
     for (const b of this.bolts) {
       this.scene.remove(b.mesh);
-      b.mesh.geometry.dispose();
       (b.mesh.material as THREE.Material).dispose();
     }
     this.bolts = [];
@@ -2676,7 +2794,11 @@ export class LaserWarsEngine {
     const bobY = moveMag > 0.1 ? Math.sin(this.walkBobPhase) * 0.045 : 0;
     if (this.arTrackingMode !== 'webxr') {
       this.camera.position.set(this.playerPos.x, 1.68 + bobY, this.playerPos.z);
-      this.camera.rotation.set(this.pitch + shakeY, this.yaw + shakeX, -ix * 0.02);
+      this.camera.rotation.set(
+        this.pitch + shakeY + this.recoilPitch * (this.isAiming ? 0.12 : 0.22),
+        this.yaw + shakeX,
+        -ix * 0.02,
+      );
       const targetFov = this.isAiming ? 48 : 70;
       if (Math.abs(this.camera.fov - targetFov) > 0.1) {
         this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
@@ -2794,20 +2916,36 @@ export class LaserWarsEngine {
       }
     }
 
-    const reloadTilt = this.isReloading ? Math.sin(Math.min(1, this.reloadTimer) * Math.PI) * 0.58 : 0;
+    // Hands + reload pose (realistic weapons) or the simple tilt (sci-fi weapons)
+    let reloadTilt = 0;
+    let hpX = 0, hpY = 0, hpZ = 0, hrX = 0, hrY = 0, hrZ = 0;
+    if (this.hands.active) {
+      const rp = this.isReloading ? 1 - Math.max(0, this.reloadTimer) / this.reloadTotal : -1;
+      const events = this.hands.update(dt, rp);
+      for (const ev of events) {
+        if (ev === 'dropMag') this.spawnDroppedMag();
+        else if (ev === 'ejectCasings') this.spawnRevolverCasings();
+      }
+      const hp = this.hands.pose;
+      hpX = hp.px; hpY = hp.py; hpZ = hp.pz; hrX = hp.rx; hrY = hp.ry; hrZ = hp.rz;
+    } else {
+      reloadTilt = this.isReloading ? Math.sin(Math.min(1, this.reloadTimer) * Math.PI) * 0.58 : 0;
+    }
     const aimX = this.isAiming ? 0.02 : 0.32;
-    const aimY = this.isAiming ? -0.18 : -0.26;
+    const aimY = this.isAiming ? -0.18 : -0.235;
     const aimZ = this.isAiming ? -0.34 : -0.44;
     const swayScale = this.isAiming ? 0.32 : 1;
+    // slow breathing makes the weapon feel alive even when standing still
+    const breath = Math.sin(this.weaponBobTime * 1.3) * 0.0028 * swayScale;
     this.weaponPivot.position.set(
-      aimX + this.swayLagX * swayScale + Math.sin(this.weaponBobTime * 2.2) * (moveMag > 0.1 ? 0.014 : 0.004) * swayScale,
-      aimY + this.swayLagY * swayScale + Math.cos(this.weaponBobTime * 4.4) * (moveMag > 0.1 ? 0.012 : 0.004) * swayScale - reloadTilt * 0.16 + switchDropY,
-      aimZ + this.recoilPosZ,
+      aimX + hpX + this.swayLagX * swayScale + Math.sin(this.weaponBobTime * 2.2) * (moveMag > 0.1 ? 0.014 : 0.004) * swayScale,
+      aimY + hpY + breath + this.swayLagY * swayScale + Math.cos(this.weaponBobTime * 4.4) * (moveMag > 0.1 ? 0.012 : 0.004) * swayScale - reloadTilt * 0.16 + switchDropY,
+      aimZ + hpZ + this.recoilPosZ,
     );
     this.weaponPivot.rotation.set(
-      this.recoilPitch - reloadTilt * 0.55 + this.swayLagY * 0.9 * swayScale,
-      this.recoilYaw - this.swayLagX * 1.15 * swayScale,
-      this.swayBankRoll * swayScale + this.recoilRoll + reloadTilt * 0.25 + switchRoll,
+      this.recoilPitch + hrX - reloadTilt * 0.55 + this.swayLagY * 0.9 * swayScale + breath * 2,
+      this.recoilYaw + hrY - this.swayLagX * 1.15 * swayScale,
+      this.swayBankRoll * swayScale + this.recoilRoll + hrZ + reloadTilt * 0.25 + switchRoll,
     );
 
     if (this.currentWeaponView) {
@@ -3139,8 +3277,7 @@ export class LaserWarsEngine {
       b.progress += dt / b.duration;
       if (b.progress >= 1) {
         this.scene.remove(b.mesh);
-        b.mesh.geometry.dispose();
-        (b.mesh.material as THREE.Material).dispose();
+          (b.mesh.material as THREE.Material).dispose();
         this.bolts.splice(i, 1);
       } else {
         b.mesh.position.lerpVectors(b.start, b.end, b.progress);
@@ -3740,6 +3877,10 @@ export class LaserWarsEngine {
     this.floorPbr?.dispose();
     this.envTexture?.dispose();
     this.particleGeo.dispose();
+    this.shellGeo.dispose();
+    this.unitBoltGeo.dispose();
+    this.magDropGeo.dispose();
+    this.hands.dispose();
     this.boltGeo.dispose();
     this.boltMat.dispose();
     this.renderer.dispose();
