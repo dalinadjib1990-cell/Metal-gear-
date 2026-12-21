@@ -72,6 +72,8 @@ interface ServerPlayer {
   moveSpeed: number;
   respawnAt: number;
   stunUntil: number;
+  jammedUntil: number;
+  lastFiredMs: number;
   lastShotMs: number;
   lastEmpMs: number;
   shotsFiredMatch: number;
@@ -102,6 +104,7 @@ interface ConnectedSocket {
   ws: WebSocket;
   token: string | null;
   roomCode: string | null;
+  photoURL: string;
 }
 
 // Persistent server-side player profiles store
@@ -352,6 +355,8 @@ function serializeRoom(room: Room) {
       moveSpeed: Number(p.moveSpeed.toFixed(2)),
       respawnAt: p.respawnAt,
       stunUntil: p.stunUntil,
+      jammedUntil: p.jammedUntil,
+      lastFiredMs: p.lastFiredMs,
     })),
     killFeed: room.killFeed.slice(-6),
     updatedAt: room.updatedAt,
@@ -391,11 +396,45 @@ function computeServerStats() {
   };
 }
 
+function computeOnlineDirectory() {
+  const seen = new Set<string>();
+  const list: Array<{
+    id: string;
+    name: string;
+    photoURL: string;
+    level: number;
+    roomCode: string | null;
+    roomPhase: 'lobby' | 'playing' | 'ended' | null;
+    team: TeamId | null;
+  }> = [];
+  for (const client of activeSockets) {
+    if (!client.token || client.ws.readyState !== WebSocket.OPEN) continue;
+    const id = publicPlayerIdFromToken(client.token);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const prof = profiles.get(client.token);
+    const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
+    const rp = room?.players.get(client.token);
+    list.push({
+      id,
+      name: prof?.name || 'مقاتل',
+      photoURL: client.photoURL || '',
+      level: getLevelFromXp(prof?.xp || 0).level,
+      roomCode: room ? room.code : null,
+      roomPhase: room ? room.phase : null,
+      team: rp ? rp.team : null,
+    });
+  }
+  return list;
+}
+
 function broadcastServerStats(): void {
-  const msg = JSON.stringify({ type: 'server_stats', stats: computeServerStats() });
+  const statsMsg = JSON.stringify({ type: 'server_stats', stats: computeServerStats() });
+  const dirMsg = JSON.stringify({ type: 'online_players', players: computeOnlineDirectory() });
   for (const client of activeSockets) {
     if (client.ws.readyState === WebSocket.OPEN) {
-      client.ws.send(msg);
+      client.ws.send(statsMsg);
+      client.ws.send(dirMsg);
     }
   }
 }
@@ -446,6 +485,8 @@ function createRoomPlayer(
     moveSpeed: 0,
     respawnAt: 0,
     stunUntil: 0,
+    jammedUntil: 0,
+    lastFiredMs: 0,
     lastShotMs: 0,
     lastEmpMs: 0,
     shotsFiredMatch: 0,
@@ -698,7 +739,7 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws) => {
-    const sock: ConnectedSocket = { ws, token: null, roomCode: null };
+    const sock: ConnectedSocket = { ws, token: null, roomCode: null, photoURL: '' };
     activeSockets.add(sock);
     broadcastServerStats();
     sendJson(ws, { type: 'server_stats', stats: computeServerStats() });
@@ -787,6 +828,9 @@ async function startServer() {
           return;
         }
         sock.token = token;
+        if (typeof msg.photoURL === 'string' && msg.photoURL.startsWith('https://') && msg.photoURL.length <= 512) {
+          sock.photoURL = msg.photoURL;
+        }
         const seed =
           msg.initialProfile && typeof msg.initialProfile === 'object'
             ? (msg.initialProfile as Partial<ServerProfilePayload>)
@@ -798,6 +842,7 @@ async function startServer() {
         }
         const playerId = publicPlayerIdFromToken(token);
         sendJson(ws, { type: 'authed', playerId, profile });
+        broadcastServerStats();
 
         // Check if player belongs to an active room for seamless reconnect!
         for (const room of rooms.values()) {
@@ -1048,20 +1093,113 @@ async function startServer() {
         const code = String(msg.code || '').trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) {
-          sendJson(ws, { type: 'error', message: 'رمز الغرفة غير موجود.' });
+          sendJson(ws, { type: 'error', message: 'رمز الغرفة غير موجود. تحقق من الرمز أو اختر اللاعب من قائمة المتصلين.' });
           return;
         }
+        const preferredTeam: TeamId | undefined =
+          msg.team === 'blue' || msg.team === 'red' ? msg.team : undefined;
         if (typeof msg.name === 'string' && msg.name.trim()) {
           profile.name = sanitizeName(msg.name);
           scheduleProfilesSave();
         }
-        joinRoomInternal(room);
+        joinRoomInternal(room, preferredTeam);
+        return;
+      }
+
+      // Connect directly with another signed-in player as Friend (same team) or Enemy (opposing team)
+      if (type === 'invite_player') {
+        const targetId = String(msg.targetId || '');
+        const relation: 'friend' | 'enemy' = msg.relation === 'enemy' ? 'enemy' : 'friend';
+        const arenaRaw = String(msg.arenaId || 'room') as ArenaId;
+        const arenaId: ArenaId = VALID_ARENAS.has(arenaRaw) ? arenaRaw : 'room';
+        const preferredTeam: TeamId = msg.team === 'red' ? 'red' : 'blue';
+        const myId = publicPlayerIdFromToken(sock.token);
+        if (!targetId || targetId === myId) return;
+
+        let targetSock: ConnectedSocket | null = null;
+        for (const c of activeSockets) {
+          if (c.token && publicPlayerIdFromToken(c.token) === targetId && c.ws.readyState === WebSocket.OPEN) {
+            targetSock = c;
+            break;
+          }
+        }
+        if (!targetSock || !targetSock.token) {
+          sendJson(ws, { type: 'error', message: 'اللاعب غير متصل حالياً.' });
+          return;
+        }
+
+        // Case 1: Target is already in a room -> join directly on same team (friend) or opposing team (enemy)!
+        if (targetSock.roomCode) {
+          const targetRoom = rooms.get(targetSock.roomCode);
+          const targetPlayer = targetRoom?.players.get(targetSock.token);
+          if (targetRoom && targetPlayer && targetRoom.players.size < MAX_ROOM_PLAYERS) {
+            const desiredTeam: TeamId =
+              relation === 'friend' ? targetPlayer.team : targetPlayer.team === 'blue' ? 'red' : 'blue';
+            joinRoomInternal(targetRoom, desiredTeam);
+            return;
+          }
+        }
+
+        // Case 2: Target is free -> ensure inviter has a room, then push live invite popup to target!
+        let myRoom = sock.roomCode ? rooms.get(sock.roomCode) : undefined;
+        let myPlayer = myRoom?.players.get(sock.token);
+        if (!myRoom || !myPlayer) {
+          const code = generateRoomCode();
+          myRoom = {
+            code,
+            matchMode: 'tdm',
+            arenaId,
+            hostId: myId,
+            isPrivate: true,
+            phase: 'lobby',
+            scoreLimit: 15,
+            blueScore: 0,
+            redScore: 0,
+            winnerTeam: null,
+            winnerPlayerId: null,
+            winnerPlayerName: null,
+            players: new Map(),
+            killFeed: [],
+            updatedAt: Date.now(),
+            lastActive: Date.now(),
+            dirty: false,
+          };
+          rooms.set(code, myRoom);
+          joinRoomInternal(myRoom, preferredTeam);
+          myPlayer = myRoom.players.get(sock.token);
+        }
+
+        const myTeam = myPlayer?.team ?? preferredTeam;
+        const suggestedTeam: TeamId =
+          relation === 'friend' ? myTeam : myTeam === 'blue' ? 'red' : 'blue';
+
+        sendJson(targetSock.ws, {
+          type: 'room_invite',
+          invite: {
+            fromId: myId,
+            fromName: profile.name,
+            fromPhotoURL: sock.photoURL || '',
+            roomCode: myRoom.code,
+            relation,
+            suggestedTeam,
+            timestamp: Date.now(),
+          },
+        });
+        const targetProfile = getOrCreateProfile(targetSock.token);
+        sendJson(ws, {
+          type: 'invite_sent',
+          targetName: targetProfile.name,
+          roomCode: myRoom.code,
+          relation,
+        });
+        broadcastServerStats();
         return;
       }
 
       if (type === 'leave_room') {
         leaveCurrentRoom(true);
         sendJson(ws, { type: 'left' });
+        broadcastServerStats();
         return;
       }
 
@@ -1173,7 +1311,9 @@ async function startServer() {
         const minIntervalMs = Math.max(60, Math.floor((1000 / validated.stats.fireRate) * 0.82));
         if (now - player.lastShotMs < minIntervalMs) return;
         player.lastShotMs = now;
+        player.lastFiredMs = now;
         player.shotsFiredMatch += 1;
+        room.dirty = true;
         player.loadout = validated.loadout;
         if (validated.loadout === 'realistic') player.realisticWeaponId = validated.id;
         else player.weaponId = validated.id as WeaponId;
@@ -1282,6 +1422,15 @@ async function startServer() {
             }
           }
         }
+        return;
+      }
+
+      // ---- RADAR JAMMER SYNC ----
+      if (type === 'activate_jammer' && room.phase === 'playing' && player.alive) {
+        const durMs = Math.max(2000, Math.min(9000, Number(msg.durationMs) || 6000));
+        player.jammedUntil = Date.now() + durMs;
+        room.dirty = true;
+        return;
       }
     });
 
@@ -1318,8 +1467,21 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

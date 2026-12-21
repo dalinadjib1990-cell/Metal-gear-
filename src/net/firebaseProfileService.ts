@@ -18,7 +18,6 @@ import { getUpgradeCost, WEAPONS } from '../data/gameData';
 import { getRealisticUpgradeCost, REALISTIC_WEAPON_MAP } from '../data/realisticWeapons';
 import { LoadoutMode, WeaponId, WeaponUpgradeState } from '../types/game';
 import {
-  diagnoseFirebaseError,
   getFirebaseAuth,
   getFirebaseDb,
   getGoogleProvider,
@@ -210,12 +209,8 @@ export function subscribeAuthState(callback: (user: User | null) => void): () =>
 export async function signInWithGoogleAccount(): Promise<User> {
   const auth = getFirebaseAuth();
   const provider = getGoogleProvider();
-  try {
-    const result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
-    return result.user;
-  } catch (err) {
-    throw new Error(diagnoseFirebaseError(err));
-  }
+  const result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
+  return result.user;
 }
 
 export async function signOutAccount(): Promise<void> {

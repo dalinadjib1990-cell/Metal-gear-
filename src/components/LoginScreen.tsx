@@ -27,11 +27,14 @@ export function LoginScreen({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-[#050912]">
-      {/* Full-bleed background cover */}
-      <div className="pointer-events-none fixed inset-0">
+      {/* Full-bleed background cover with clean fallback */}
+      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_50%_20%,#0b213a_0%,#050912_70%)]">
         <img
           src="/assets/aistudio/file_00000000d0ec81f48876f3447397a3ed_d659e745.png"
-          alt="warrior dezerr"
+          alt=""
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
           className="w-full h-full object-cover object-[50%_26%]"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#050912] via-[#050912]/72 to-[#050912]/55" />

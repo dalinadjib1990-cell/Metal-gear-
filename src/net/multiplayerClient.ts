@@ -2,9 +2,11 @@ import {
   ArenaId,
   ConnectionStatus,
   LoadoutMode,
+  OnlineDirectoryPlayer,
   OnlineKillFeedItem,
   OnlineMatchMode,
   OnlineRoomState,
+  RoomInviteEvent,
   ServerProfilePayload,
   ServerStats,
   TeamId,
@@ -66,6 +68,13 @@ export interface MpCallbacks {
     x: number;
     z: number;
   }) => void;
+  onOnlinePlayers?: (players: OnlineDirectoryPlayer[]) => void;
+  onRoomInvite?: (invite: RoomInviteEvent) => void;
+  onInviteSent?: (data: {
+    targetName: string;
+    roomCode: string;
+    relation: 'friend' | 'enemy';
+  }) => void;
   onError: (message: string) => void;
 }
 
@@ -106,6 +115,7 @@ export class MultiplayerClient {
   private playerToken: string;
   private initialSeed: Partial<ServerProfilePayload> | undefined;
   private displayName = '';
+  private photoURL = '';
   private authed = false;
   private lastRoomCode: string | null = null;
 
@@ -118,10 +128,21 @@ export class MultiplayerClient {
     return this.playerToken;
   }
 
-  public configureAuth(name: string, initialSeed?: Partial<ServerProfilePayload>): void {
+  public configureAuth(
+    name: string,
+    initialSeed?: Partial<ServerProfilePayload>,
+    tokenOverride?: string,
+    photoURL?: string,
+  ): void {
+    const cleanedToken = tokenOverride?.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const tokenChanged = Boolean(cleanedToken && cleanedToken.length >= 8 && cleanedToken !== this.playerToken);
+    if (cleanedToken && cleanedToken.length >= 8) {
+      this.playerToken = cleanedToken;
+    }
     this.displayName = name;
     this.initialSeed = initialSeed;
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.authed) {
+    this.photoURL = photoURL && photoURL.startsWith('https://') ? photoURL.slice(0, 512) : '';
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && (!this.authed || tokenChanged)) {
       this.sendAuth();
     }
   }
@@ -133,6 +154,7 @@ export class MultiplayerClient {
         type: 'auth',
         token: this.playerToken,
         name: this.displayName || undefined,
+        photoURL: this.photoURL || undefined,
         initialProfile: this.initialSeed,
       }),
     );
@@ -219,6 +241,23 @@ export class MultiplayerClient {
           if (msg.stats) {
             this.callbacks.onServerStats(msg.stats as ServerStats);
           }
+          break;
+        case 'online_players':
+          if (Array.isArray(msg.players)) {
+            this.callbacks.onOnlinePlayers?.(msg.players as OnlineDirectoryPlayer[]);
+          }
+          break;
+        case 'room_invite':
+          if (msg.invite && typeof msg.invite === 'object') {
+            this.callbacks.onRoomInvite?.(msg.invite as RoomInviteEvent);
+          }
+          break;
+        case 'invite_sent':
+          this.callbacks.onInviteSent?.({
+            targetName: String(msg.targetName || ''),
+            roomCode: String(msg.roomCode || ''),
+            relation: msg.relation === 'enemy' ? 'enemy' : 'friend',
+          });
           break;
         case 'authed':
           this.authed = true;
@@ -395,9 +434,18 @@ export class MultiplayerClient {
     this.send({ type: 'create_room', name, matchMode, arenaId, isPrivate, team });
   }
 
-  public joinRoom(code: string, name?: string): void {
+  public joinRoom(code: string, name?: string, team?: TeamId): void {
     if (name) this.displayName = name;
-    this.send({ type: 'join_room', code: code.trim().toUpperCase(), name });
+    this.send({ type: 'join_room', code: code.trim().toUpperCase(), name, team });
+  }
+
+  public invitePlayer(
+    targetId: string,
+    relation: 'friend' | 'enemy',
+    arenaId: ArenaId,
+    team: TeamId,
+  ): void {
+    this.send({ type: 'invite_player', targetId, relation, arenaId, team });
   }
 
   public leaveRoom(): void {
@@ -441,6 +489,10 @@ export class MultiplayerClient {
 
   public sendEmp(): void {
     this.send({ type: 'emp_blast' });
+  }
+
+  public sendJammer(durationMs: number): void {
+    this.send({ type: 'activate_jammer', durationMs });
   }
 
   public dispose(): void {

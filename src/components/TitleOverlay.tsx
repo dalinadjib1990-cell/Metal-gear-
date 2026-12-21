@@ -69,10 +69,13 @@ export function TitleOverlay({
     <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-3 sm:p-5 overflow-y-auto">
       {/* Full-bleed App Cover Artwork (shown only when real AR camera is off) */}
       {!cameraActive && (
-        <div className="pointer-events-none fixed inset-0 -z-10">
+        <div className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(circle_at_50%_20%,#0b213a_0%,#050912_70%)]">
           <img
             src="/assets/aistudio/file_00000000d0ec81f48876f3447397a3ed_d659e745.png"
-            alt="warrior dezerr"
+            alt=""
+            onError={(e) => {
+              e.currentTarget.style.display = 'none';
+            }}
             className="w-full h-full object-cover object-[50%_26%]"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#050912]/96 via-[#050912]/52 to-[#050912]/60" />

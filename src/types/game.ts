@@ -77,6 +77,26 @@ export interface ServerStats {
   queueFfa: number;
 }
 
+export interface OnlineDirectoryPlayer {
+  id: string;
+  name: string;
+  photoURL: string;
+  level: number;
+  roomCode: string | null;
+  roomPhase: 'lobby' | 'playing' | 'ended' | null;
+  team: TeamId | null;
+}
+
+export interface RoomInviteEvent {
+  fromId: string;
+  fromName: string;
+  fromPhotoURL: string;
+  roomCode: string;
+  relation: 'friend' | 'enemy';
+  suggestedTeam: TeamId;
+  timestamp: number;
+}
+
 export interface ServerProfilePayload {
   name: string;
   credits: number;
