@@ -48,6 +48,8 @@ export interface OnlinePlayerState {
   moveSpeed: number;
   respawnAt: number;
   stunUntil: number;
+  jammedUntil?: number;
+  lastFiredMs?: number;
 }
 
 export interface OnlineRoomState {
@@ -274,6 +276,7 @@ export interface SaveData {
     useGyro: boolean;
     sensitivity: number; // 0.5..2.0
     preferredArena: ArenaId;
+    proximityRange?: number; // 10..50m virtual proximity warning distance
   };
 }
 
@@ -290,8 +293,26 @@ export interface RadarBlip {
   id: number;
   angle: number; // radians relative to camera forward (0 = ahead, +right, -left)
   distNorm: number; // 0..1
+  distance: number; // virtual meters
   type: EnemyType;
   charging: boolean;
+  team?: TeamId;
+  detectedBy?: 'los' | 'proximity' | 'firing' | 'scan' | 'ally';
+  behind?: boolean;
+}
+
+export interface ScreenAuraTarget {
+  id: string;
+  name: string;
+  team: TeamId;
+  isEnemy: boolean;
+  xPct: number; // left %
+  yPct: number; // top %
+  wPct: number; // width %
+  hPct: number; // height %
+  distance: number;
+  hpPct: number;
+  visible: boolean;
 }
 
 export type ArTrackingMode = 'none' | 'camera_gyro' | 'webxr';
@@ -371,6 +392,26 @@ export interface HudSnapshot {
   targetLockName: string | null;
   enemyInFov: boolean;
   fovThreatLevel: number; // 0..1 intensity for red camera-edge threat lighting
+  auraTargets: ScreenAuraTarget[];
+  proximityRange: number;
+  closestEnemyDist: number | null;
+  proximityIntensity: number; // 0..1 proximity edge glow & vibration intensity
+  enemyBehind: boolean;
+  radarRange: number;
+  radarTier: number;
+  radarJammedByEnemy: boolean;
+  jammerUnlocked: boolean;
+  jammerActive: boolean;
+  jammerActiveSec: number;
+  jammerCooldown: number;
+  jammerUnlockLevel: number;
+  scanUnlocked: boolean;
+  scanActive: boolean;
+  scanActiveSec: number;
+  scanCooldown: number;
+  scanUnlockLevel: number;
+  tacticalVoiceCaption: string | null;
+  tacticalVoiceSeq: number;
   weaponSwitching: boolean;
   pingMs: number | null;
   connectionStatus: ConnectionStatus;

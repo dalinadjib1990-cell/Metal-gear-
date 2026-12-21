@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { soundEngine } from './audio/soundEngine';
+import { tacticalVoice } from './audio/tacticalVoice';
 import { ArmoryModal } from './components/ArmoryModal';
 import { PauseModal, ResultModal } from './components/EndModal';
 import { GameHUD } from './components/GameHUD';
@@ -9,6 +10,7 @@ import { MigrationPlanModal } from './components/MigrationPlanModal';
 import { MultiplayerModal } from './components/MultiplayerModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { getLevelFromXp } from './data/gameData';
+import { DEFAULT_PROXIMITY_RANGE_M } from './data/tacticalProgression';
 import { LaserWarsEngine } from './game/LaserWarsEngine';
 import {
   diagnoseFirebaseError,
@@ -60,6 +62,10 @@ function loadUiPrefs(): SaveData['settings'] {
         parsed.preferredArena === 'garden' || parsed.preferredArena === 'yard'
           ? parsed.preferredArena
           : 'room',
+      proximityRange: Math.max(
+        10,
+        Math.min(50, Number(parsed.proximityRange) || DEFAULT_PROXIMITY_RANGE_M),
+      ),
     };
   } catch {
     return defaults;
@@ -146,6 +152,26 @@ const INITIAL_HUD: HudSnapshot = {
   targetLockName: null,
   enemyInFov: false,
   fovThreatLevel: 0,
+  auraTargets: [],
+  proximityRange: DEFAULT_PROXIMITY_RANGE_M,
+  closestEnemyDist: null,
+  proximityIntensity: 0,
+  enemyBehind: false,
+  radarRange: 22,
+  radarTier: 1,
+  radarJammedByEnemy: false,
+  jammerUnlocked: false,
+  jammerActive: false,
+  jammerActiveSec: 0,
+  jammerCooldown: 0,
+  jammerUnlockLevel: 3,
+  scanUnlocked: false,
+  scanActive: false,
+  scanActiveSec: 0,
+  scanCooldown: 0,
+  scanUnlockLevel: 4,
+  tacticalVoiceCaption: null,
+  tacticalVoiceSeq: 0,
   weaponSwitching: false,
   pingMs: null,
   connectionStatus: 'connecting',
@@ -245,6 +271,7 @@ export default function App() {
       const next = buildSaveFromProfile(profile, prefsRef.current);
       saveRef.current = next;
       setSave(next);
+      engineRef.current?.setPlayerLevel(getLevelFromXp(next.xp).level);
       engineRef.current?.syncLoadout({
         activeLoadout: next.activeLoadout,
         unlockedWeapons: next.unlockedWeapons,
@@ -357,6 +384,9 @@ export default function App() {
         leveledUp: newLevel > oldLevel,
         newlyUnlockedAchievements: [],
       });
+      if (won) {
+        engineRef.current?.announceVictory();
+      }
       setScreen(won ? 'victory' : 'defeat');
     },
     [applyCloudProfile],
@@ -376,6 +406,9 @@ export default function App() {
         setAuthReady(true);
         return;
       }
+      // Immediately reflect Google name & photo even before Firestore resolves
+      setPlayerName((user.displayName || user.email?.split('@')[0] || 'مقاتل').slice(0, 24));
+      setPlayerPhotoURL(user.photoURL && user.photoURL.startsWith('https://') ? user.photoURL : '');
       setAuthLoading(true);
       setAuthError(null);
       try {
@@ -485,7 +518,13 @@ export default function App() {
       onPvpEmp: () => {
         void fbClientRef.current?.sendEmp(myPoseRef.current.x, myPoseRef.current.z);
       },
+      onPvpJammer: (durationMs) => {
+        void fbClientRef.current?.activateJammer(durationMs);
+      },
     });
+    tacticalVoice.setMuted(prefsRef.current.muted);
+    engine.setProximityRange(prefsRef.current.proximityRange ?? DEFAULT_PROXIMITY_RANGE_M);
+    engine.setPlayerLevel(getLevelFromXp(saveRef.current.xp).level);
     engine.applyArena(prefsRef.current.preferredArena);
     engineRef.current = engine;
 
@@ -546,11 +585,10 @@ export default function App() {
     setMpError(null);
     setMpLoading(true);
     setSelectedTeam(team);
+    // ALWAYS open modal so any Firestore error message is immediately visible!
+    setShowMultiplayer(true);
     try {
-      const code = await fbClientRef.current?.createRoom(arenaId, team, getCurrentLoadout());
-      if (code) {
-        setShowMultiplayer(true);
-      }
+      await fbClientRef.current?.createRoom(arenaId, team, getCurrentLoadout());
     } finally {
       setMpLoading(false);
     }
@@ -600,8 +638,22 @@ export default function App() {
   const handleToggleMute = () => {
     const nextMuted = !prefsRef.current.muted;
     soundEngine.muted = nextMuted;
+    tacticalVoice.setMuted(nextMuted);
     if (!nextMuted) soundEngine.playClick();
     updateUiPrefs({ muted: nextMuted });
+  };
+
+  const handleRetryCloudSync = async () => {
+    const user = authUserRef.current;
+    if (!user) return;
+    setAuthError(null);
+    try {
+      const profile = await loadOrCreateCloudProfile(user);
+      applyCloudProfile(profile);
+      setMpStatus('connected');
+    } catch (err) {
+      setAuthError(diagnoseFirebaseError(err));
+    }
   };
 
   // Cloud-validated shop mutations (Firestore transactions)
@@ -689,7 +741,9 @@ export default function App() {
           selectedTeam={selectedTeam}
           cameraActive={hud.cameraActive}
           cameraNotice={cameraNotice}
+          cloudError={authError}
           busyAction={mpLoading}
+          onRetryCloudSync={() => void handleRetryCloudSync()}
           onSelectTeam={(t) => {
             soundEngine.playClick();
             setSelectedTeam(t);
@@ -754,6 +808,12 @@ export default function App() {
           onPlaceArAnchor={() => engineRef.current?.placeArArenaAtReticle()}
           onMoveInput={(x, y) => engineRef.current?.setMoveInput(x, y)}
           onDash={() => engineRef.current?.triggerDash()}
+          onJammer={() => engineRef.current?.triggerRadarJammer()}
+          onScan={() => engineRef.current?.triggerTacticalScan()}
+          onSetProximityRange={(meters) => {
+            engineRef.current?.setProximityRange(meters);
+            updateUiPrefs({ proximityRange: meters });
+          }}
           onOpenDiagnostics={() => {
             soundEngine.playClick();
             setArDiagnostics(engineRef.current?.getArDiagnostics() ?? null);

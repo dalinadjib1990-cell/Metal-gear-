@@ -11,6 +11,8 @@ import {
 } from '../data/gameData';
 import { computeRealisticStats, getRealisticWeapon } from '../data/realisticWeapons';
 import { soundEngine } from '../audio/soundEngine';
+import { TacticalCallout, tacticalVoice } from '../audio/tacticalVoice';
+import { DEFAULT_PROXIMITY_RANGE_M, getTacticalAbilitiesForLevel } from '../data/tacticalProgression';
 import {
   ArenaId,
   ArDiagnostics,
@@ -25,6 +27,7 @@ import {
   OnlinePlayerState,
   OnlineRoomState,
   RadarBlip,
+  ScreenAuraTarget,
   TeamId,
   WeaponId,
   WeaponUpgradeState,
@@ -134,6 +137,8 @@ interface RemoteAvatar {
   hitFlashRemaining: number;
   deathTimer: number;
   stunUntil: number;
+  jammedUntil: number;
+  lastFiredMs: number;
 }
 
 export interface EngineCallbacks {
@@ -163,6 +168,7 @@ export interface EngineCallbacks {
     end: [number, number, number];
   }) => void;
   onPvpEmp?: () => void;
+  onPvpJammer?: (durationMs: number) => void;
 }
 
 export interface StartMatchOptions {
@@ -342,6 +348,32 @@ export class LaserWarsEngine {
   private myTeam: TeamId = 'blue';
   private onlinePlayers = new Map<string, RemoteAvatar>();
   private poseSendTimer = 0;
+
+  // AI Tactical Systems (Progression, Proximity, LOS Radar, Jamming, 3D Aura, Pilot Voice)
+  private playerLevel = 1;
+  private proximityRange = DEFAULT_PROXIMITY_RANGE_M;
+  private jammerActiveUntil = 0;
+  private jammerCooldown = 0;
+  private scanActiveUntil = 0;
+  private scanCooldown = 0;
+  private auraTargets: ScreenAuraTarget[] = [];
+  private tacticalBlips: RadarBlip[] = [];
+  private closestEnemyDist: number | null = null;
+  private proximityIntensity = 0;
+  private enemyBehind = false;
+  private radarJammedByEnemy = false;
+  private wasJammedByEnemy = false;
+  private lastDetectedEnemyCount = 0;
+  private lastVibrationMs = 0;
+  private lastMyHpSeen = 100;
+  private prevAllyHpTotal = -1;
+  private tacticalVoiceCaption: string | null = null;
+  private tacticalVoiceSeq = 0;
+  private tacticalCaptionClearAt = 0;
+  private _auraVecHead = new THREE.Vector3();
+  private _auraVecFoot = new THREE.Vector3();
+  private _losRaycaster = new THREE.Raycaster();
+  private _losDir = new THREE.Vector3();
   private pingMs: number | null = null;
   private connectionStatus: ConnectionStatus = 'connecting';
   private onlinePlayersCount = 0;
@@ -1216,6 +1248,8 @@ export class LaserWarsEngine {
           hitFlashRemaining: 0,
           deathTimer: 0,
           stunUntil: p.stunUntil,
+          jammedUntil: p.jammedUntil ?? 0,
+          lastFiredMs: p.lastFiredMs ?? 0,
         };
         this.onlinePlayers.set(p.id, avatar);
         this.applyAvatarTint(avatar, p, isTdm);
@@ -1235,6 +1269,8 @@ export class LaserWarsEngine {
         avatar.weaponId = p.weaponId;
         avatar.realisticWeaponId = p.realisticWeaponId;
         avatar.stunUntil = p.stunUntil;
+        avatar.jammedUntil = p.jammedUntil ?? 0;
+        avatar.lastFiredMs = p.lastFiredMs ?? 0;
         if (wasAlive && !p.alive) {
           avatar.deathTimer = 1.1;
         } else if (!wasAlive && p.alive) {
@@ -1250,6 +1286,65 @@ export class LaserWarsEngine {
         avatar.bundle.hpBarHolder.visible = p.alive;
       }
     }
+  }
+
+  public setPlayerLevel(level: number): void {
+    this.playerLevel = Math.max(1, Math.floor(level || 1));
+  }
+
+  public setProximityRange(meters: number): void {
+    this.proximityRange = Math.max(10, Math.min(50, Math.round(meters || DEFAULT_PROXIMITY_RANGE_M)));
+  }
+
+  private emitTacticalCallout(callout: TacticalCallout, force = false): void {
+    if (tacticalVoice.speak(callout, force)) {
+      this.tacticalVoiceCaption = callout;
+      this.tacticalVoiceSeq += 1;
+      this.tacticalCaptionClearAt = Date.now() + 2800;
+    }
+  }
+
+  public announceVictory(): void {
+    this.emitTacticalCallout('Victory!', true);
+  }
+
+  public triggerRadarJammer(): void {
+    if (this.phase !== 'playing' || !this.myAlive) return;
+    const cfg = getTacticalAbilitiesForLevel(this.playerLevel);
+    if (!cfg.jammerUnlocked || this.jammerCooldown > 0) return;
+    const now = Date.now();
+    const durMs = cfg.jammerDurationSec * 1000;
+    this.jammerActiveUntil = now + durMs;
+    this.jammerCooldown = cfg.jammerCooldownSec;
+    tacticalVoice.playRadarInterference();
+    this.callbacks.onPvpJammer?.(durMs);
+    this.spawnFloatingBanner('تم تفعيل تشويش الرادار');
+  }
+
+  public triggerTacticalScan(): void {
+    if (this.phase !== 'playing' || !this.myAlive) return;
+    const cfg = getTacticalAbilitiesForLevel(this.playerLevel);
+    if (!cfg.scanUnlocked || this.scanCooldown > 0) return;
+    this.scanActiveUntil = Date.now() + cfg.scanDurationSec * 1000;
+    this.scanCooldown = cfg.scanCooldownSec;
+    soundEngine.playWaveClear();
+    this.spawnFloatingBanner('تم تفعيل المسح التكتيكي');
+  }
+
+  private spawnFloatingBanner(text: string): void {
+    this.waveBanner = text;
+    this.waveBannerSeq += 1;
+  }
+
+  private hasLineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
+    if (this.wallHitMeshes.length === 0) return true;
+    const dist = from.distanceTo(to);
+    if (dist < 1.2) return true;
+    this._losDir.subVectors(to, from).normalize();
+    this._losRaycaster.set(from, this._losDir);
+    this._losRaycaster.far = dist - 0.35;
+    const hits = this._losRaycaster.intersectObjects(this.wallHitMeshes, true);
+    return hits.length === 0;
   }
 
   public spawnRemoteShot(
@@ -2593,9 +2688,11 @@ export class LaserWarsEngine {
       this.worldGroup.position.z -= (rightZ * ix + forwardZ * iy) * moveSpeed * dt * 0.45;
     }
 
-    // Energy & Shield regen
+    // Energy & Shield regen + Tactical Ability Cooldowns
     this.energy = Math.min(this.maxEnergy, this.energy + dt * 9.5);
     if (this.empCooldown > 0) this.empCooldown = Math.max(0, this.empCooldown - dt);
+    if (this.jammerCooldown > 0) this.jammerCooldown = Math.max(0, this.jammerCooldown - dt);
+    if (this.scanCooldown > 0) this.scanCooldown = Math.max(0, this.scanCooldown - dt);
     if (this.shieldRegenDelay > 0) this.shieldRegenDelay -= dt;
     else if (this.shield < this.maxShield) this.shield = Math.min(this.maxShield, this.shield + dt * 8.5);
 
@@ -3129,17 +3226,195 @@ export class LaserWarsEngine {
     lockCam.updateMatrixWorld();
     this._projScreenMatrix.multiplyMatrices(lockCam.projectionMatrix, lockCam.matrixWorldInverse);
     this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
+
+    const nowMs = Date.now();
+    const tacCfg = getTacticalAbilitiesForLevel(this.playerLevel);
+    const scanActive = nowMs < this.scanActiveUntil;
+    const allLiveAvatars = Array.from(this.onlinePlayers.values()).filter((a) => a.alive);
+
     let maxThreat = 0;
+    let closestEnemy: number | null = null;
+    let anyEnemyBehind = false;
+    let jammedByNearbyEnemy = false;
+    let detectedEnemyCount = 0;
+    let allyHpSum = 0;
+
+    const nextAuras: ScreenAuraTarget[] = [];
+    const nextBlips: RadarBlip[] = [];
     const probePos = _vec3C;
-    for (const a of oppAvatars) {
+
+    for (let idx = 0; idx < allLiveAvatars.length; idx++) {
+      const a = allLiveAvatars[idx];
+      const isEnemy = !isTdmMode || a.team !== this.myTeam;
       a.bundle.group.getWorldPosition(probePos);
       probePos.y += 1.0;
-      if (this._frustum.containsPoint(probePos)) {
-        const dist = lockCam.position.distanceTo(probePos);
-        const closeness = THREE.MathUtils.clamp(1.2 - dist / 18, 0.42, 1);
-        if (closeness > maxThreat) maxThreat = closeness;
+
+      const dist = lockCam.position.distanceTo(probePos);
+      const local = _vec3B.copy(a.bundle.group.position);
+      this.camera.worldToLocal(local);
+      const relAngle = Math.atan2(local.x, -local.z);
+      const isBehind = local.z > 0.3;
+
+      if (!isEnemy) {
+        allyHpSum += a.hp;
+        // Blue allies always visible on tactical radar
+        nextBlips.push({
+          id: idx + 1,
+          angle: relAngle,
+          distNorm: Math.min(1, dist / tacCfg.radarRangeMeters),
+          distance: Math.round(dist),
+          type: 'assault',
+          charging: false,
+          team: a.team,
+          detectedBy: 'ally',
+          behind: isBehind,
+        });
+      } else {
+        const enemyJammed = a.jammedUntil > nowMs;
+        if (enemyJammed && dist <= tacCfg.radarRangeMeters * 1.15) {
+          jammedByNearbyEnemy = true;
+        }
+
+        const inFrustum = this._frustum.containsPoint(probePos);
+        const hasLos = inFrustum || dist <= tacCfg.radarRangeMeters ? this.hasLineOfSight(lockCam.position, probePos) : false;
+        const firedRecently = nowMs - (a.lastFiredMs || 0) < 2600;
+        const inProximity = dist <= this.proximityRange;
+
+        // Track closest proximity threat (even if behind player!)
+        if (inProximity && !enemyJammed) {
+          if (closestEnemy === null || dist < closestEnemy) closestEnemy = dist;
+          if (isBehind && dist <= Math.min(20, this.proximityRange)) anyEnemyBehind = true;
+        }
+
+        // FOV Red threat light (only when enemy is in camera frustum and not behind a wall)
+        if (inFrustum && hasLos) {
+          const closeness = THREE.MathUtils.clamp(1.2 - dist / 18, 0.42, 1);
+          if (closeness > maxThreat) maxThreat = closeness;
+        }
+
+        // Anti-wallhack Tactical Radar detection rule:
+        // Enemies NEVER appear through walls unless firing recently, very close (<8m), or Tactical Pulse Scan is active!
+        let detectedBy: 'los' | 'proximity' | 'firing' | 'scan' | null = null;
+        if (!enemyJammed) {
+          if (scanActive && dist <= tacCfg.radarRangeMeters * 1.25) detectedBy = 'scan';
+          else if (firedRecently && dist <= tacCfg.radarRangeMeters * 1.25) detectedBy = 'firing';
+          else if (hasLos && dist <= tacCfg.radarRangeMeters) detectedBy = 'los';
+          else if (dist <= 8 && inProximity) detectedBy = 'proximity';
+        }
+
+        if (detectedBy) {
+          detectedEnemyCount += 1;
+          nextBlips.push({
+            id: idx + 1,
+            angle: relAngle,
+            distNorm: Math.min(1, dist / tacCfg.radarRangeMeters),
+            distance: Math.round(dist),
+            type: 'assault',
+            charging: firedRecently || detectedBy === 'scan',
+            team: a.team,
+            detectedBy,
+            behind: isBehind,
+          });
+        }
+      }
+
+      // 3D-Projected Virtual Player Aura / Bounding Box (Red for visible enemies, Blue for allies)
+      if (this._frustum.containsPoint(probePos) && dist <= 38) {
+        const hasLosForAura = !isEnemy || scanActive || this.hasLineOfSight(lockCam.position, probePos);
+        if (hasLosForAura) {
+          this._auraVecHead.copy(a.bundle.group.position);
+          this._auraVecHead.y += 2.05;
+          this._auraVecFoot.copy(a.bundle.group.position);
+          this._auraVecFoot.y += 0.08;
+          this._auraVecHead.project(lockCam);
+          this._auraVecFoot.project(lockCam);
+          const inFront = this._auraVecHead.z < 1 && this._auraVecFoot.z < 1;
+          if (inFront) {
+            const topY = (1 - this._auraVecHead.y) * 50;
+            const botY = (1 - this._auraVecFoot.y) * 50;
+            const hPct = Math.max(6, Math.min(68, botY - topY));
+            const wPct = Math.max(4, Math.min(42, hPct * 0.56));
+            const cxPct = (this._auraVecHead.x + 1) * 50;
+            nextAuras.push({
+              id: a.id,
+              name: a.nameText,
+              team: a.team,
+              isEnemy,
+              xPct: cxPct - wPct * 0.5,
+              yPct: topY,
+              wPct,
+              hPct,
+              distance: Math.round(dist),
+              hpPct: Math.max(0, Math.min(100, (a.hp / (a.maxHp || 100)) * 100)),
+              visible: true,
+            });
+          }
+        }
       }
     }
+
+    this.auraTargets = nextAuras;
+    this.tacticalBlips = nextBlips;
+    this.closestEnemyDist = closestEnemy !== null ? Math.round(closestEnemy) : null;
+    this.enemyBehind = anyEnemyBehind;
+    this.radarJammedByEnemy = jammedByNearbyEnemy;
+
+    const targetProx =
+      closestEnemy !== null
+        ? THREE.MathUtils.clamp(1 - closestEnemy / Math.max(10, this.proximityRange), 0.12, 1)
+        : 0;
+    this.proximityIntensity = THREE.MathUtils.damp(this.proximityIntensity, targetProx, 7, dt);
+
+    // Dynamic Android haptic vibration scaling with enemy proximity
+    if (
+      this.phase === 'playing' &&
+      closestEnemy !== null &&
+      closestEnemy <= Math.min(16, this.proximityRange) &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function'
+    ) {
+      const vibInterval = closestEnemy <= 7 ? 650 : 1400;
+      if (nowMs - this.lastVibrationMs > vibInterval) {
+        this.lastVibrationMs = nowMs;
+        try {
+          navigator.vibrate(closestEnemy <= 7 ? 55 : 28);
+        } catch {
+          // ignore unsupported vibration errors
+        }
+      }
+    }
+
+    // Automatic English AI Tactical Pilot Voice Callouts (event-driven, zero mic input)
+    if (this.phase === 'playing' && this.myAlive) {
+      if (jammedByNearbyEnemy && !this.wasJammedByEnemy) {
+        tacticalVoice.playRadarInterference();
+        this.emitTacticalCallout('Radar interference detected!');
+      } else if (detectedEnemyCount >= 2 && this.lastDetectedEnemyCount < 2) {
+        this.emitTacticalCallout('Multiple enemies detected!');
+      } else if (anyEnemyBehind) {
+        this.emitTacticalCallout('Enemy behind you!');
+      } else if (closestEnemy !== null && closestEnemy <= 12) {
+        this.emitTacticalCallout('Enemy is close!');
+      } else if (detectedEnemyCount > 0 && this.lastDetectedEnemyCount === 0) {
+        this.emitTacticalCallout('Enemy detected!');
+      } else if (detectedEnemyCount === 0 && this.lastDetectedEnemyCount > 0) {
+        this.emitTacticalCallout('Target lost!');
+      } else if (
+        this.hp < this.lastMyHpSeen ||
+        (this.prevAllyHpTotal >= 0 && allyHpSum < this.prevAllyHpTotal - 8)
+      ) {
+        this.emitTacticalCallout('Your team is under attack!');
+      }
+    }
+    this.wasJammedByEnemy = jammedByNearbyEnemy;
+    this.lastDetectedEnemyCount = detectedEnemyCount;
+    this.lastMyHpSeen = this.hp;
+    this.prevAllyHpTotal = allyHpSum;
+
+    if (this.tacticalVoiceCaption && nowMs > this.tacticalCaptionClearAt) {
+      this.tacticalVoiceCaption = null;
+    }
+
     this.enemyInFov = maxThreat > 0;
     this.fovThreatLevel = THREE.MathUtils.damp(this.fovThreatLevel, maxThreat, 10, dt);
     if (this.threatLight) {
@@ -3158,19 +3433,9 @@ export class LaserWarsEngine {
     const stats = this.getActiveWeaponStats();
     const isTdm = this.onlineRoom?.matchMode === 'tdm';
     const liveAvatars = Array.from(this.onlinePlayers.values()).filter((a) => a.alive);
-    const radarBlips: RadarBlip[] = liveAvatars
-      .filter((a) => !isTdm || a.team !== this.myTeam)
-      .map((a, idx) => {
-        const local = _vec3C.copy(a.bundle.group.position);
-        this.camera.worldToLocal(local);
-        return {
-          id: idx + 1,
-          angle: Math.atan2(local.x, -local.z),
-          distNorm: Math.min(1, Math.hypot(local.x, local.z) / 26),
-          type: 'assault' as EnemyType,
-          charging: false,
-        };
-      });
+    const tacCfg = getTacticalAbilitiesForLevel(this.playerLevel);
+    const nowMs = Date.now();
+    const radarBlips: RadarBlip[] = this.tacticalBlips;
 
     const sortedPlayers = this.onlineRoom
       ? [...this.onlineRoom.players].sort((a, b) => b.kills - a.kills || b.score - a.score)
@@ -3237,6 +3502,32 @@ export class LaserWarsEngine {
       targetLockName: this.targetLockName,
       enemyInFov: this.enemyInFov,
       fovThreatLevel: Number(this.fovThreatLevel.toFixed(2)),
+      auraTargets: this.auraTargets,
+      proximityRange: this.proximityRange,
+      closestEnemyDist: this.closestEnemyDist,
+      proximityIntensity: Number(this.proximityIntensity.toFixed(2)),
+      enemyBehind: this.enemyBehind,
+      radarRange: tacCfg.radarRangeMeters,
+      radarTier: tacCfg.radarTier,
+      radarJammedByEnemy: this.radarJammedByEnemy,
+      jammerUnlocked: tacCfg.jammerUnlocked,
+      jammerActive: nowMs < this.jammerActiveUntil,
+      jammerActiveSec:
+        nowMs < this.jammerActiveUntil
+          ? Number(((this.jammerActiveUntil - nowMs) / 1000).toFixed(1))
+          : 0,
+      jammerCooldown: Number(this.jammerCooldown.toFixed(1)),
+      jammerUnlockLevel: tacCfg.jammerUnlockLevel,
+      scanUnlocked: tacCfg.scanUnlocked,
+      scanActive: nowMs < this.scanActiveUntil,
+      scanActiveSec:
+        nowMs < this.scanActiveUntil
+          ? Number(((this.scanActiveUntil - nowMs) / 1000).toFixed(1))
+          : 0,
+      scanCooldown: Number(this.scanCooldown.toFixed(1)),
+      scanUnlockLevel: tacCfg.scanUnlockLevel,
+      tacticalVoiceCaption: this.tacticalVoiceCaption,
+      tacticalVoiceSeq: this.tacticalVoiceSeq,
       weaponSwitching: this.weaponSwitchPhase !== 'none',
       pingMs: this.pingMs,
       connectionStatus: this.connectionStatus,

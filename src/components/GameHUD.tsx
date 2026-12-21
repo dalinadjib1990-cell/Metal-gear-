@@ -8,8 +8,12 @@ import {
   Crosshair,
   Focus,
   Pause,
+  Radar,
+  Radio,
   RotateCw,
+  ShieldAlert,
   Signal,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   WifiOff,
@@ -42,6 +46,9 @@ interface GameHUDProps {
   onPlaceArAnchor: () => void;
   onMoveInput: (x: number, y: number) => void;
   onDash: () => void;
+  onJammer: () => void;
+  onScan: () => void;
+  onSetProximityRange: (meters: number) => void;
   onOpenDiagnostics: () => void;
 }
 
@@ -66,12 +73,16 @@ export function GameHUD({
   onPlaceArAnchor,
   onMoveInput,
   onDash,
+  onJammer,
+  onScan,
+  onSetProximityRange,
   onOpenDiagnostics,
 }: GameHUDProps) {
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
   const joyPointerIdRef = useRef<number | null>(null);
   const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [joyActive, setJoyActive] = useState(false);
+  const [showTacSettings, setShowTacSettings] = useState(false);
 
   const updateJoystick = (clientX: number, clientY: number) => {
     const el = joyBaseRef.current;
@@ -109,17 +120,77 @@ export function GameHUD({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 overflow-hidden">
-      {/* Red Camera-View Enemy Threat Edge Illumination (when any enemy enters camera FOV) */}
-      {hud.fovThreatLevel > 0.04 && (
+      {/* Red Camera-View Enemy Threat + Proximity Edge Illumination */}
+      {(hud.fovThreatLevel > 0.04 || hud.proximityIntensity > 0.06) && (
         <div
           className="pointer-events-none fixed inset-0 transition-opacity duration-100"
           style={{
-            opacity: Math.min(0.68, hud.fovThreatLevel * 0.62),
+            opacity: Math.min(0.76, Math.max(hud.fovThreatLevel * 0.65, hud.proximityIntensity * 0.58)),
             background:
-              'radial-gradient(circle at center, transparent 58%, rgba(255,30,60,0.48) 100%)',
-            boxShadow: 'inset 0 0 65px rgba(255,30,60,0.55)',
+              'radial-gradient(circle at center, transparent 56%, rgba(255,30,60,0.52) 100%)',
+            boxShadow: 'inset 0 0 72px rgba(255,30,60,0.6)',
           }}
         />
+      )}
+
+      {/* 3D-Projected Virtual Player Aura / Bounding Frames (Red = Enemy, Blue = Ally) */}
+      {hud.auraTargets.map((t) => {
+        const stroke = t.isEnemy ? '#FF2E54' : '#00B4FF';
+        const glow = t.isEnemy ? 'rgba(255,46,84,0.45)' : 'rgba(0,180,255,0.45)';
+        return (
+          <div
+            key={t.id}
+            className="pointer-events-none fixed"
+            style={{
+              left: `${t.xPct}%`,
+              top: `${t.yPct}%`,
+              width: `${t.wPct}%`,
+              height: `${t.hPct}%`,
+              boxShadow: `0 0 18px ${glow}, inset 0 0 12px ${glow}`,
+              border: `1px solid ${stroke}55`,
+            }}
+          >
+            {/* Corner Tactical Brackets */}
+            <div className="absolute -top-0.5 -left-0.5 w-2.5 h-2.5 border-t-2 border-l-2" style={{ borderColor: stroke }} />
+            <div className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 border-t-2 border-r-2" style={{ borderColor: stroke }} />
+            <div className="absolute -bottom-0.5 -left-0.5 w-2.5 h-2.5 border-b-2 border-l-2" style={{ borderColor: stroke }} />
+            <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 border-b-2 border-r-2" style={{ borderColor: stroke }} />
+            {/* Distance & HP Mini Tag */}
+            <div
+              className="absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 text-[9px] font-mono-num font-bold whitespace-nowrap bg-black/75 border"
+              style={{ color: stroke, borderColor: `${stroke}77` }}
+            >
+              {t.distance}m
+            </div>
+            <div className="absolute -bottom-1.5 inset-x-0 h-1 bg-black/70 overflow-hidden">
+              <div className="h-full" style={{ width: `${t.hpPct}%`, backgroundColor: stroke }} />
+            </div>
+          </div>
+        );
+      })}
+
+      {/* Automatic English AI Tactical Pilot Voice Caption */}
+      {hud.tacticalVoiceCaption && (
+        <div
+          key={`voice_${hud.tacticalVoiceSeq}`}
+          dir="ltr"
+          className="pointer-events-none fixed top-[74px] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-[#071324]/88 border border-[#00D4FF]/60 px-3.5 py-1 text-[11px] font-mono-num font-bold tracking-wide text-[#00D4FF] shadow-[0_0_16px_rgba(0,212,255,0.3)]"
+        >
+          <Radio className="w-3.5 h-3.5 animate-pulse" />
+          <span>AI: &ldquo;{hud.tacticalVoiceCaption}&rdquo;</span>
+        </div>
+      )}
+
+      {/* Proximity Warning Badge */}
+      {hud.closestEnemyDist !== null && hud.closestEnemyDist <= hud.proximityRange && (
+        <div className="pointer-events-none fixed top-[106px] left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 bg-[#2a0c16]/90 border border-[#FF2E54]/80 px-3 py-0.5 text-[11px] font-bold text-rose-100">
+          <ShieldAlert className="w-3.5 h-3.5 text-[#FF2E54] animate-pulse" />
+          <span>
+            {hud.enemyBehind
+              ? `خطر خلفك! (${hud.closestEnemyDist}م)`
+              : `عدو قريب (${hud.closestEnemyDist}م)`}
+          </span>
+        </div>
       )}
 
       {/* Damage Vignette Flash */}
@@ -329,9 +400,21 @@ export function GameHUD({
           <div className="pointer-events-auto flex items-center gap-1.5">
             <button
               type="button"
+              onClick={() => setShowTacSettings((v) => !v)}
+              title="إعدادات مسافة كشف العدو"
+              className={`p-2 border transition-colors cursor-pointer ${
+                showTacSettings
+                  ? 'bg-[#00D4FF]/25 border-[#00D4FF] text-[#00D4FF]'
+                  : 'hud-panel text-slate-200 hover:border-[#00D4FF]'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={onOpenDiagnostics}
               title="فحص اختبارات الواقع المعزز (TEST 1–7)"
-              className="hud-panel p-2 text-amber-300 hover:border-amber-400 transition-colors cursor-pointer"
+              className="hud-panel p-2 text-amber-300 hover:border-amber-400 transition-colors cursor-pointer hidden sm:flex"
             >
               <ClipboardCheck className="w-4 h-4" />
             </button>
@@ -363,7 +446,7 @@ export function GameHUD({
               type="button"
               onClick={onRecenterAr}
               title="تثبيت اتجاه ساحة المعركة"
-              className="hud-panel p-2 text-slate-200 hover:border-[#00D4FF] transition-colors cursor-pointer"
+              className="hud-panel p-2 text-slate-200 hover:border-[#00D4FF] transition-colors cursor-pointer hidden sm:flex"
             >
               <Crosshair className="w-4 h-4" />
             </button>
@@ -385,30 +468,79 @@ export function GameHUD({
             </button>
           </div>
 
-          {/* Relative Radar */}
-          <div className="hidden sm:flex relative w-20 h-20 rounded-full hud-panel items-center justify-center overflow-hidden">
+          {/* Advanced Tactical Radar (visible on BOTH Android phones & desktop!) */}
+          <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full hud-panel flex items-center justify-center overflow-hidden border border-[#00D4FF]/55">
             <svg viewBox="-50 -50 100 100" className="w-full h-full">
-              <circle cx="0" cy="0" r="46" fill="none" stroke="rgba(0,212,255,0.22)" strokeWidth="1" />
-              <circle cx="0" cy="0" r="24" fill="none" stroke="rgba(0,212,255,0.16)" strokeWidth="1" />
-              <path d="M0,0 L-22,-40 A46,46 0 0,1 22,-40 Z" fill="rgba(0,212,255,0.12)" />
+              <circle cx="0" cy="0" r="46" fill="rgba(5,12,24,0.6)" stroke="rgba(0,212,255,0.28)" strokeWidth="1" />
+              <circle cx="0" cy="0" r="24" fill="none" stroke="rgba(0,212,255,0.18)" strokeWidth="0.9" />
+              <line x1="-46" y1="0" x2="46" y2="0" stroke="rgba(0,212,255,0.12)" strokeWidth="0.7" />
+              <line x1="0" y1="-46" x2="0" y2="46" stroke="rgba(0,212,255,0.12)" strokeWidth="0.7" />
+              <path d="M0,0 L-22,-40 A46,46 0 0,1 22,-40 Z" fill="rgba(0,212,255,0.14)" />
               <circle cx="0" cy="0" r="3" fill="#00D4FF" />
-              {hud.radarBlips.map((b) => {
-                const bx = Math.sin(b.angle) * (b.distNorm * 41);
-                const by = -Math.cos(b.angle) * (b.distNorm * 41);
-                return (
-                  <circle
-                    key={b.id}
-                    cx={bx}
-                    cy={by}
-                    r={b.type === 'boss' ? 4.8 : 2.8}
-                    fill={b.charging ? '#FACC15' : '#FF2E54'}
-                  />
-                );
-              })}
+              {!hud.radarJammedByEnemy &&
+                hud.radarBlips.map((b) => {
+                  const bx = Math.sin(b.angle) * (b.distNorm * 40);
+                  const by = -Math.cos(b.angle) * (b.distNorm * 40);
+                  const isAlly = b.detectedBy === 'ally';
+                  return (
+                    <g key={b.id}>
+                      {b.charging && !isAlly && (
+                        <circle
+                          cx={bx}
+                          cy={by}
+                          r="6.2"
+                          fill="none"
+                          stroke="#FACC15"
+                          strokeWidth="1"
+                          opacity="0.85"
+                        />
+                      )}
+                      <circle
+                        cx={bx}
+                        cy={by}
+                        r={isAlly ? 2.8 : 3.4}
+                        fill={isAlly ? '#00B4FF' : '#FF2E54'}
+                      />
+                    </g>
+                  );
+                })}
             </svg>
+            {/* Radar Jamming Interference Overlay */}
+            {hud.radarJammedByEnemy && (
+              <div className="pointer-events-none absolute inset-0 rounded-full bg-rose-950/65 flex items-center justify-center animate-pulse">
+                <span className="text-[8px] font-mono-num font-bold text-amber-200 tracking-wider">
+                  JAMMED
+                </span>
+              </div>
+            )}
+            <span className="pointer-events-none absolute bottom-1 text-[8px] font-mono-num text-cyan-200/85">
+              {hud.radarRange}m · T{hud.radarTier}
+            </span>
           </div>
         </div>
       </div>
+
+      {/* Adjustable Proximity Range Popover */}
+      {showTacSettings && (
+        <div className="pointer-events-auto fixed top-16 left-3 z-40 hud-panel p-3 w-56 space-y-2 text-xs">
+          <div className="flex items-center justify-between text-slate-200 font-bold">
+            <span>مسافة كشف العدو</span>
+            <span className="font-mono-num text-[#00D4FF]">{hud.proximityRange}m</span>
+          </div>
+          <input
+            type="range"
+            min={10}
+            max={50}
+            step={2}
+            value={hud.proximityRange}
+            onChange={(e) => onSetProximityRange(Number(e.target.value))}
+            className="w-full accent-[#00D4FF] cursor-pointer"
+          />
+          <div className="text-[10px] text-slate-400">
+            ينبهك عند دخول خصم ضمن هذا النطاق الافتراضي داخل اللعبة.
+          </div>
+        </div>
+      )}
 
       {/* Bottom Perimeter Cluster (physical LTR: left thumb = move, right thumb = fire) */}
       <div dir="ltr" className="fixed bottom-3 inset-x-3 flex items-end justify-between gap-3">
@@ -617,6 +749,66 @@ export function GameHUD({
           </div>
 
           <div className="flex items-end gap-2">
+            {/* Radar Jammer Ability (Level-gated) */}
+            <button
+              type="button"
+              onClick={onJammer}
+              disabled={!hud.jammerUnlocked || hud.jammerCooldown > 0}
+              title={
+                hud.jammerUnlocked
+                  ? 'إخفاء موقعك عن رادار الخصم مؤقتاً'
+                  : `يُفتح عند المستوى LV ${hud.jammerUnlockLevel}`
+              }
+              className={`chamfer-btn h-12 px-2.5 flex flex-col items-center justify-center text-[10px] font-bold border transition-colors cursor-pointer ${
+                hud.jammerActive
+                  ? 'bg-purple-500/40 border-purple-300 text-purple-100 animate-pulse'
+                  : hud.jammerUnlocked && hud.jammerCooldown <= 0
+                    ? 'bg-purple-500/20 border-purple-400 text-purple-200 hover:bg-purple-500/30'
+                    : 'hud-panel border-slate-700 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>
+                {!hud.jammerUnlocked
+                  ? `LV${hud.jammerUnlockLevel}`
+                  : hud.jammerActive
+                    ? `${hud.jammerActiveSec}s`
+                    : hud.jammerCooldown > 0
+                      ? `${hud.jammerCooldown}s`
+                      : 'JAM'}
+              </span>
+            </button>
+
+            {/* Tactical Pulse Scan Ability (Level-gated temporary wall reveal) */}
+            <button
+              type="button"
+              onClick={onScan}
+              disabled={!hud.scanUnlocked || hud.scanCooldown > 0}
+              title={
+                hud.scanUnlocked
+                  ? 'مسح تكتيكي مؤقت لكشف الخصوم'
+                  : `يُفتح عند المستوى LV ${hud.scanUnlockLevel}`
+              }
+              className={`chamfer-btn h-12 px-2.5 flex flex-col items-center justify-center text-[10px] font-bold border transition-colors cursor-pointer ${
+                hud.scanActive
+                  ? 'bg-amber-400/35 border-amber-300 text-amber-100 animate-pulse'
+                  : hud.scanUnlocked && hud.scanCooldown <= 0
+                    ? 'bg-amber-400/18 border-amber-400/80 text-amber-200 hover:bg-amber-400/28'
+                    : 'hud-panel border-slate-700 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <Radar className="w-3.5 h-3.5" />
+              <span>
+                {!hud.scanUnlocked
+                  ? `LV${hud.scanUnlockLevel}`
+                  : hud.scanActive
+                    ? `${hud.scanActiveSec}s`
+                    : hud.scanCooldown > 0
+                      ? `${hud.scanCooldown}s`
+                      : 'SCAN'}
+              </span>
+            </button>
+
             {/* EMP Special */}
             <button
               type="button"

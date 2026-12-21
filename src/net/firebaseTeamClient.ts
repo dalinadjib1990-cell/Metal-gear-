@@ -73,6 +73,8 @@ export interface FirestoreRoomPlayer {
   moveSpeed: number;
   respawnAt: number;
   stunUntil: number;
+  jammedUntil?: number;
+  lastFiredMs?: number;
   lastSeenMs: number;
 }
 
@@ -158,6 +160,8 @@ function toOnlineRoomState(docData: FirestoreTeamRoom): OnlineRoomState {
       moveSpeed: Number(p.moveSpeed) || 0,
       respawnAt: Number(p.respawnAt) || 0,
       stunUntil: Number(p.stunUntil) || 0,
+      jammedUntil: Number(p.jammedUntil) || 0,
+      lastFiredMs: Number(p.lastFiredMs) || 0,
     };
   });
 
@@ -282,6 +286,8 @@ export class FirebaseTeamClient {
         moveSpeed: 0,
         respawnAt: 0,
         stunUntil: 0,
+        jammedUntil: 0,
+        lastFiredMs: 0,
         lastSeenMs: Date.now(),
       };
 
@@ -297,8 +303,6 @@ export class FirebaseTeamClient {
         players: { [user.uid]: player },
         playerIds: [user.uid],
         killFeed: [],
-        lastShot: null,
-        lastEmp: null,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -693,6 +697,7 @@ export class FirebaseTeamClient {
         if (!attacker || !attacker.alive) return;
 
         const nextShotSeq = (room.lastShot?.seq ?? 0) + 1;
+        const nowMs = Date.now();
         const updates: Record<string, unknown> = {
           lastShot: {
             seq: nextShotSeq,
@@ -701,9 +706,10 @@ export class FirebaseTeamClient {
             loadout: payload.loadout,
             weaponId: payload.weaponId,
             end: payload.end,
-            timestamp: Date.now(),
+            timestamp: nowMs,
           },
-          [`players.${uid}.lastSeenMs`]: Date.now(),
+          [`players.${uid}.lastFiredMs`]: nowMs,
+          [`players.${uid}.lastSeenMs`]: nowMs,
         };
 
         if (payload.targetPlayerId && rawDamage > 0 && payload.targetPlayerId !== uid) {
@@ -795,6 +801,23 @@ export class FirebaseTeamClient {
       });
     } catch {
       // ignore transient EMP sync failure
+    }
+  }
+
+  public async activateJammer(durationMs: number): Promise<void> {
+    const uid = this.getCurrentUserUid();
+    if (!uid || !this.roomCode) return;
+    const db = getFirebaseDb();
+    const safeDuration = Math.max(2000, Math.min(10000, Math.round(durationMs)));
+    const now = Date.now();
+    try {
+      await updateDoc(doc(db, ROOMS_COLLECTION, this.roomCode), {
+        [`players.${uid}.jammedUntil`]: now + safeDuration,
+        [`players.${uid}.lastSeenMs`]: now,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // ignore transient jammer sync error
     }
   }
 

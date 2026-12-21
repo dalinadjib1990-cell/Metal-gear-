@@ -222,10 +222,10 @@ export function diagnoseFirebaseError(err: unknown): string {
     return 'إعدادات Firebase API Key أو النطاق غير مصرح بها لمشروع gen-lang-client-0694864679.';
   }
   if (code === 'permission-denied' || raw.includes('Missing or insufficient permissions')) {
-    return 'قواعد أمان Firestore رفضت العملية (permission-denied). تأكد من تسجيل الدخول بحساب Google ونشر ملف firestore.rules في Firebase Console.';
+    return 'تم رفض الوصول من قواعد Firestore (permission-denied). افتح Firebase Console ← مشروع gen-lang-client-0694864679 ← Firestore Database ← Rules وانشر محتوى ملف firestore.rules ثم أعد المحاولة.';
   }
   if (code === 'not-found') {
-    return 'قاعدة بيانات Cloud Firestore غير مُنشأة بعد في مشروع gen-lang-client-0694864679. أنشئها من Firebase Console ← Firestore Database.';
+    return 'قاعدة بيانات Cloud Firestore غير مُنشأة بعد في مشروع gen-lang-client-0694864679. افتح Firebase Console ← Build ← Firestore Database ← Create database.';
   }
   if (code === 'unavailable' || raw.includes('client is offline')) {
     return 'تعذر الوصول إلى خادم Firebase حالياً. تحقق من الإنترنت، وتأكد من إنشاء قاعدة Cloud Firestore في مشروع gen-lang-client-0694864679 وعدم حجب الشبكة للاتصال.';
