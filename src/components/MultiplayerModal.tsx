@@ -182,7 +182,7 @@ export function MultiplayerModal({
                       setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
                     }
                     placeholder="K7M2"
-                    className="flex-1 bg-[#060c18] border border-white/20 px-3 py-2.5 text-center text-lg font-mono-num tracking-[0.35em] uppercase text-white focus:border-[#FF2E54] outline-none"
+                    className="flex-1 min-w-0 w-full bg-[#060c18] border border-white/20 px-3 py-2.5 text-center text-lg font-mono-num tracking-[0.35em] uppercase text-white focus:border-[#FF2E54] outline-none"
                   />
                   <button
                     type="button"
